@@ -4,7 +4,8 @@ PHP client for the [Facta DTE](https://factadte.com) API, El Salvador's electron
 invoicing service. It talks to the API over HTTPS; **it never signs a document and never
 computes tax**. Signing, totals, IVA, correlatives and validation happen on the server.
 
-> **Status: tier 1 (stable release 0.2.0).** Everything that needs only
+> **Status: tier 1 (pre-release 0.3.0-beta.1; stable release 0.2.0).** Install the beta with
+> `composer require facta-dte/api:^0.3@beta`. Everything that needs only
 > HTTP is implemented: issuing, prepare/sign, queries, downloads, invalidation, returns,
 > delivery, managed storage, the catalog, the catalogue changes feed and webhooks (see
 > [Methods](#methods)). The catalogue is always read through the API, also when the company
