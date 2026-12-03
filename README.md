@@ -135,6 +135,42 @@ foreach ($result['unknownFields'] ?? [] as $warning) {
   there is something to report. On a failure, `FactaError::getUnknownFields()` and `getFactaWarning()` read them.
   Check the first answer of your integration: an ignored field is a discount or a payment the document does not carry.
 
+### Per-line notes (`items[].nota`)
+
+Once the API supports per-line notes, pass an optional `nota` string on an
+invoice line. Facta prints it below that line's description on the customer's
+letter or ticket (where supported), including custom templates. It is **only
+for the printed sheet**: never part of the signed DTE, never transmitted to Hacienda, and
+never included in the receiver's Archivo DTE or JSON download link. A sheet
+rebuilt from the Archivo DTE alone cannot recover the note.
+
+```php
+$result = $facta->issue([
+    'tipoDte' => '01',
+    'items' => [
+        ['descripcion' => 'Instalación', 'cantidad' => 1, 'precioUni' => 50,
+         'nota' => "Incluye cable de repuesto.\nEntregar por la tarde."],
+        ['productId' => $productId, 'cantidad' => 1, 'nota' => ''],
+    ],
+], ['idempotencyKey' => 'order-1235']);
+```
+
+* Plain text only: up to 300 characters and 3 line breaks, without other
+  control characters. The server validates it.
+* If a line names a `productId` and omits `nota`, Facta inherits the product's
+  default note when the API can read it. An explicit string overrides it;
+  `''` clears the default for that sale. Product defaults can be set with
+  `createProduct()` or `updateProduct()` using `nota` in the encrypted catalogue
+  with shared data-key access.
+* Supported document types: 01, 03, 04, 05, 06, 11 and 14. The same field works
+  in `createDraft()` and `updateDraft()`; issuing the draft carries the note to
+  its printed representation. The signed amounts and document remain the same.
+* The two-step HTTP API refuses `items[].nota` on `prepare` (including an
+  inherited product default) and accepts separate notes in `items` on
+  `/v1/dte/sign`. The current PHP `sign()` helper forwards only the
+  prepare token and document, so use `issue()` or drafts for notes with this
+  SDK. Never put notes inside `documento`.
+
 ### Non-taxed lines (`noGravado`)
 
 A charge or credit that does not affect the tax base («Cargos/Abonos que no afectan la base imponible»,
@@ -493,6 +529,11 @@ calcula impuestos**: eso lo hace el servidor.
   `::porcentaje()`, o el arreglo `['modo' => ..., 'valor' => ...]`) en 01, 03, 11 y 14; en 05/06 el servidor
   responde `global_discount_not_supported`. En la FSE, `incomeWithholding => ['mode' => 'per_line']` con
   `applyIncomeWithholding` en cada línea. `status()['capabilities']` dice si el servidor los admite.
+* **Notas por línea (`items[].nota`):** cuando la API las admita, envíelas en `issue()`
+  o en un borrador. Se imprimen debajo del producto y nunca llegan a Hacienda ni al
+  Archivo DTE. Hasta 300 caracteres y 3 saltos de línea; una cadena vacía elimina
+  la nota predeterminada del producto para esa venta. Consulte
+  [Per-line notes](#per-line-notes-itemsnota).
 * **`codigo` y `observaciones` en la hoja:** el `items[].codigo` de cada línea y las `observaciones` del documento
   viajan en el DTE firmado y se imprimen en la representación gráfica de Facta (PDF y ticket): la carta lleva una
   columna «Código» propia (una línea sin código muestra «—»; si ninguna trae código, la columna no aparece), el

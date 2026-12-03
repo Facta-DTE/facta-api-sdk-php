@@ -6,6 +6,16 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Per-line notes (`items[].nota`).** Documented for the upcoming API change:
+  optional plain text (up to 300 characters and 3 line breaks) travels in
+  `issue()` and draft requests and prints only on Facta's sheet, never in the
+  signed DTE, Hacienda payload or Archivo DTE. An explicit empty string clears
+  the default note of a readable catalogue product for that sale. Documented
+  the encrypted product default and the two-step API's prepare refusal; the
+  current PHP `sign()` helper remains unchanged.
+
 ### Documentation
 
 - README (English and Spanish): `items[].codigo` and `observaciones` are printed on Facta's graphical representation (a «Código» column on the letter, the code beside the description on the 58 / 80 mm ticket, «Observaciones» on both when not empty). No code or API behaviour change.
