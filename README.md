@@ -106,6 +106,13 @@ foreach ($result['unknownFields'] ?? [] as $warning) {
 * `pagos` takes 1 to 10 rows (01, 03, 11, 14), not together with `formaPago`, not on 05/06, not on credit.
   `Pago` is optional: plain arrays work too.
 * `tipoVenta` (`gravada` default, `exenta`, `no_sujeta`) is yours to choose and valid in 01, 03, 05, 06.
+* `items[].codigo` (your SKU or internal code) and `observaciones` (free text, up to 3000 characters) are part of
+  the signed document and are **printed on Facta's graphical representation** (the PDF and the ticket): the letter
+  has a separate «Código» column (a line without a code shows «—»; the column is absent when no line has one), the
+  58 / 80 mm ticket prints the code beside the description, and both print «Observaciones» below the lines when
+  the field is not empty. With `productId`, the catalogue product's code is used. A document with no code and no
+  observations prints as before; the donation (15), retention (07) and return-event sheets do not print the code.
+  Nothing changes in the request.
 * `descuentoGlobal` is the discount of the **whole sale** (01, 03, 11, 14), after the line discounts:
   `DescuentoGlobal::porcentaje(10)` (10 %, also `resumen.porcentajeDescuento`) or `DescuentoGlobal::monto(12.50)`
   (dollars, in the same VAT basis as `precioUni`: VAT included on 01, net on 03 and 11), or the plain array
@@ -527,6 +534,11 @@ calcula impuestos**: eso lo hace el servidor.
   Archivo DTE. Hasta 300 caracteres y 3 saltos de línea; una cadena vacía elimina
   la nota predeterminada del producto para esa venta. Consulte
   [Per-line notes](#per-line-notes-itemsnota).
+* **`codigo` y `observaciones` en la hoja:** el `items[].codigo` de cada línea y las `observaciones` del documento
+  viajan en el DTE firmado y se imprimen en la representación gráfica de Facta (PDF y ticket): la carta lleva una
+  columna «Código» propia (una línea sin código muestra «—»; si ninguna trae código, la columna no aparece), el
+  ticket de 58 / 80 mm imprime el código junto a la descripción, y ambos imprimen «Observaciones» cuando no van
+  vacías. Con `productId` se usa el código del producto del catálogo. La petición no cambia.
 * **Líneas no gravadas (`noGravado`):** un cargo (positivo) o abono (negativo) que no afecta la base imponible
   es una línea propia en 01, 03, 05, 06 y 11: `new NonTaxedLine('Capital', 50000, NonTaxedLine::SERVICIO, 'CAP')`
   o el arreglo `['descripcion' => ..., 'noGravado' => ..., 'tipoItem' => ...]` (`tipoItem` obligatorio). Solo

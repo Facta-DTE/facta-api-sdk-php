@@ -16,6 +16,10 @@ All notable changes to this package are documented here. The format follows
   the encrypted product default and the two-step API's prepare refusal; the
   current PHP `sign()` helper remains unchanged.
 
+### Documentation
+
+- README (English and Spanish): `items[].codigo` and `observaciones` are printed on Facta's graphical representation (a «Código» column on the letter, the code beside the description on the 58 / 80 mm ticket, «Observaciones» on both when not empty). No code or API behaviour change.
+
 ## [0.2.0] - 2026-11-14
 
 First stable release since 0.1.0: the sum of 0.2.0-rc.1 to rc.3 and the notes below, matching the production API promoted on 2026-11-14. Every call, constant, option and return shape of 0.1.0 keeps working; the one behaviour change is under «Changed». Install with `composer require facta-dte/api` (no prerelease constraint needed).
