@@ -6,7 +6,9 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
-No changes yet.
+### Documentation
+
+- README (English and Spanish): `items[].codigo` and `observaciones` are printed on Facta's graphical representation (a «Código» column on the letter, the code beside the description on the 58 / 80 mm ticket, «Observaciones» on both when not empty). No code or API behaviour change.
 
 ## [0.2.0] - 2026-11-14
 
