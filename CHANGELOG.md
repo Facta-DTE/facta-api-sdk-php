@@ -6,6 +6,10 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0-beta.1] - 2026-12-03
+
+**Pre-release.** `composer require facta-dte/api:^0.3@beta`; 0.2.0 stays the stable release. `nota` needs the per-line notes API: on staging now, on production with the next API promotion.
+
 ### Added
 
 - **Per-line notes (`items[].nota`).** Documented for the upcoming API change:

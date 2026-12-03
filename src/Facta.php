@@ -39,7 +39,7 @@ use Facta\Api\Support\Warnings;
  */
 final class Facta
 {
-    public const VERSION = '0.2.0';
+    public const VERSION = '0.3.0-beta.1';
 
     public const DEFAULT_BASE_URL = 'https://hcnvknpsbadplnfcflxx.supabase.co/functions/v1/api-v1';
 
