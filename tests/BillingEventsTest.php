@@ -320,26 +320,82 @@ final class BillingEventsTest extends ClientCase
         $this->assertStringContainsString('include=dte', $fake->requests[1]['url']);
     }
 
-    public function testDraftEventsShareOneDeltaRead(): void
+    private static function draftEvent(string $id, int $i): BillingEvent
+    {
+        return BillingEvent::fromArray([
+            'event' => 'draft.issued', 'eventId' => sprintf('11111111-2222-4333-8444-%012d', $i), 'cursor' => (string) $i,
+            'at' => '2026-12-03T10:00:00.000Z', 'ambiente' => '00', 'estado' => 'emitido', 'borradorId' => $id, 'revision' => 2,
+        ]);
+    }
+
+    private static function draftId(int $i): string
+    {
+        return sprintf('7a6a3b2c-1d4e-4f50-9a7b-%012x', $i);
+    }
+
+    public function testDraftEventsUseOneReadPerHundredIds(): void
     {
         $events = [];
-        foreach (['d1', 'd2', 'd3'] as $i => $id) {
-            $events[] = BillingEvent::fromArray([
-                'event' => 'draft.issued', 'eventId' => sprintf('11111111-2222-4333-8444-%012d', $i), 'cursor' => (string) $i,
-                'at' => '2026-12-03T10:00:00.000Z', 'ambiente' => '00', 'estado' => 'emitido', 'borradorId' => $id, 'revision' => 2,
-            ]);
+        for ($i = 1; $i <= 230; $i++) {
+            $events[] = self::draftEvent(self::draftId($i), $i);
         }
-        $fake = new FakeTransport([
-            self::status(),
-            self::ok(['borradores' => [['borradorId' => 'd1'], ['borradorId' => 'D2']], 'siguiente' => null, 'cambiadosHasta' => 'cp']),
-        ]);
+        $page = static function (int $from, int $to, array $missing = []): \Facta\Api\Http\Response {
+            $rows = [];
+            for ($i = $from; $i <= $to; $i++) {
+                if (!in_array($i, $missing, true)) {
+                    $rows[] = ['borradorId' => strtoupper(self::draftId($i)), 'estado' => 'en_revision'];
+                }
+            }
+            return self::ok(['borradores' => $rows, 'noEncontrados' => array_map([self::class, 'draftId'], $missing)]);
+        };
+        $fake = new FakeTransport([self::status(), $page(1, 100), $page(101, 200), $page(201, 230, [230])]);
         $outcomes = $this->client($fake)->enrichEvents($events);
-        $this->assertCount(2, $fake->requests);
-        $this->assertStringContainsString('/v1/drafts?', $fake->requests[1]['url']);
-        $this->assertStringContainsString('cambiadosDesde=2026-12-03T09%3A58%3A00Z', $fake->requests[1]['url']);
+
+        $this->assertCount(4, $fake->requests, 'status + ceil(230 / 100) id reads, never one per event');
+        $this->assertStringContainsString('/v1/drafts?ids=', $fake->requests[1]['url']);
+        $this->assertStringNotContainsString('cambiadosDesde', $fake->requests[1]['url']);
         $this->assertSame(EventOutcome::OK, $outcomes[0]->getEnrichment());
-        $this->assertSame(EventOutcome::OK, $outcomes[1]->getEnrichment());
-        $this->assertSame(EventOutcome::UNAVAILABLE, $outcomes[2]->getEnrichment());
+        $this->assertSame('en_revision', $outcomes[0]->getData()['borrador']['estado']);
+        $this->assertSame(EventOutcome::UNAVAILABLE, $outcomes[229]->getEnrichment());
+        $this->assertSame('not_found', $outcomes[229]->getError()['code']);
+    }
+
+    public function testDraftIdsWithIncludeDteAreReadTwentyFiveAtATime(): void
+    {
+        $events = [];
+        for ($i = 1; $i <= 30; $i++) {
+            $events[] = self::draftEvent(self::draftId($i), $i);
+        }
+        $empty = self::ok(['borradores' => [], 'noEncontrados' => []]);
+        $fake = new FakeTransport([self::status(), $empty, $empty]);
+        $this->client($fake)->enrichEvents($events, ['include' => true]);
+        $this->assertCount(3, $fake->requests);
+        $this->assertStringContainsString('include=dte', $fake->requests[1]['url']);
+    }
+
+    public function testGetDraftsChunksAndKeepsPerDraftMethodsUnchanged(): void
+    {
+        $ids = array_map([self::class, 'draftId'], range(1, 120));
+        $empty = self::ok(['borradores' => [], 'noEncontrados' => ['x']]);
+        $fake = new FakeTransport([self::status(), $empty, $empty]);
+        $result = $this->client($fake)->getDrafts(array_merge($ids, [strtoupper($ids[0])]));
+        $this->assertSame(2, $result['solicitudes']);
+        $this->assertSame(['x', 'x'], $result['noEncontrados']);
+        parse_str((string) parse_url($fake->requests[1]['url'], PHP_URL_QUERY), $query);
+        $this->assertCount(100, explode(',', (string) $query['ids']));
+    }
+
+    public function testGetDraftsRefusesABadIdAndNeedsTheCapability(): void
+    {
+        try {
+            $this->client(new FakeTransport([]))->getDrafts(['nope']);
+            $this->fail('expected InvalidArgumentException');
+        } catch (\InvalidArgumentException $e) {
+            $this->addToAssertionCount(1);
+        }
+        $fake = new FakeTransport([self::status(false)]);
+        $this->expectException(FactaError::class);
+        $this->client($fake)->getDrafts([self::draftId(1)]);
     }
 
     public function testDocumentsAndDraftsTogetherAreTwoReads(): void
@@ -347,12 +403,12 @@ final class BillingEventsTest extends ClientCase
         $events = self::events(3);
         $events[] = BillingEvent::fromArray([
             'event' => 'draft.created', 'eventId' => '11111111-2222-4333-8444-000000000099', 'cursor' => '99',
-            'at' => '2026-12-03T10:00:00.000Z', 'ambiente' => '00', 'borradorId' => 'dd',
+            'at' => '2026-12-03T10:00:00.000Z', 'ambiente' => '00', 'borradorId' => self::draftId(1),
         ]);
         $fake = new FakeTransport([
             self::status(),
             self::documents([self::code(1), self::code(2), self::code(3)]),
-            self::ok(['borradores' => [['borradorId' => 'dd']], 'siguiente' => null, 'cambiadosHasta' => 'c']),
+            self::ok(['borradores' => [['borradorId' => self::draftId(1)]], 'noEncontrados' => []]),
         ]);
         $this->client($fake)->enrichEvents($events);
         $this->assertCount(3, $fake->requests);

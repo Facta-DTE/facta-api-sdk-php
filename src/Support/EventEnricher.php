@@ -12,28 +12,22 @@ use Facta\Api\FactaError;
 
 /**
  * Reads what a key may know about a group of events, in BATCHES: one `GET /v1/dte?codigos=` per at most 100
- * distinct documents (25 with `include=dte`), and one drafts delta read per group of draft events. Never one call
+ * distinct documents (25 with `include=dte`), and one `GET /v1/drafts?ids=` per at most 100 draft ids. Never one call
  * per event. A failure is an outcome, never a lost event; after a 429 no further request is made in the group.
  *
  * @internal Use {@see Facta::enrichEvents()}, {@see Facta::pollEvents()} or {@see Facta::handleWebhook()}.
  */
 final class EventEnricher
 {
-    /** How far before the earliest draft event the delta read starts: `at` is when the change was OBSERVED, not when the draft row changed. */
-    private const DRAFT_MARGIN_SECONDS = 120;
-
     /**
      * @param array<int, BillingEvent|CatalogEvent> $events
      * @param array<string, mixed>                  $options `include` (bool: also the Archivo DTE, needs the `download` scope,
-     *                                                       25 per read), `maxDraftPages` (default 3).
+     *                                                       25 per read), 
      * @return EventOutcome[] In the order of `$events`.
      */
     public static function run(Facta $facta, array $events, array $options = []): array
     {
         $withDte = isset($options['include']) && $options['include'] === true;
-        $maxDraftPages = isset($options['maxDraftPages']) && is_int($options['maxDraftPages']) && $options['maxDraftPages'] > 0
-            ? $options['maxDraftPages']
-            : 3;
 
         $events = array_values($events);
         /** @var array<int, EventOutcome> $outcomes */
@@ -42,7 +36,6 @@ final class EventEnricher
         $byCode = [];
         /** @var array<string, int[]> $byDraft */
         $byDraft = [];
-        $earliestDraft = null;
 
         foreach ($events as $index => $event) {
             if ($event instanceof CatalogEvent) {
@@ -52,15 +45,11 @@ final class EventEnricher
             }
             if ($event->isDraftEvent()) {
                 $id = $event->getBorradorId();
-                if ($id === null) {
+                if ($id === null || preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $id) !== 1) {
                     $outcomes[$index] = self::failed($event, EventOutcome::UNAVAILABLE, 'invalid_event', 0, null);
                     continue;
                 }
                 $byDraft[strtolower($id)][] = $index;
-                $at = strtotime($event->getAt());
-                if ($at !== false && ($earliestDraft === null || $at < $earliestDraft)) {
-                    $earliestDraft = $at;
-                }
                 continue;
             }
             $code = $event->getCodigoGeneracion();
@@ -120,36 +109,32 @@ final class EventEnricher
             }
         }
 
-        if ($byDraft !== []) {
-            $ids = array_keys($byDraft);
+        // Drafts: one `GET /v1/drafts?ids=` per at most 100 distinct ids (25 with include=dte). It is a read by id, not a
+        // delta, so a draft under a person's claim is answered with its real state.
+        foreach (array_chunk(array_keys($byDraft), $withDte ? 25 : 100) as $chunk) {
             if ($halt !== null) {
-                self::fail($outcomes, $events, $byDraft, $ids, $halt, false);
-            } else {
-                $since = gmdate('Y-m-d\TH:i:s\Z', (int) $earliestDraft - self::DRAFT_MARGIN_SECONDS);
-                try {
-                    $page = $facta->syncDrafts($since, ['maxPages' => $maxDraftPages, 'include' => $withDte ? ['dte'] : []]);
-                    $rows = [];
-                    foreach ($page['borradores'] as $row) {
-                        if (isset($row['borradorId']) && is_string($row['borradorId'])) {
-                            $rows[strtolower($row['borradorId'])] = $row;
-                        }
-                    }
-                    $now = self::now();
-                    foreach ($ids as $id) {
-                        foreach ($byDraft[$id] as $index) {
-                            $event = $events[$index];
-                            if (isset($rows[$id])) {
-                                $outcomes[$index] = new EventOutcome($event, EventOutcome::OK, ['borrador' => $rows[$id]], $now);
-                            } elseif ($page['hayMas']) {
-                                // The delta read stopped before it reached this draft: ask again, the event is not lost.
-                                $outcomes[$index] = self::failed($event, EventOutcome::RETRYABLE, 'draft_page_limit', 0, $now);
-                            } else {
-                                $outcomes[$index] = self::failed($event, EventOutcome::UNAVAILABLE, FactaError::NOT_FOUND, 404, $now);
-                            }
-                        }
-                    }
-                } catch (FactaError $error) {
-                    self::fail($outcomes, $events, $byDraft, $ids, $error, true);
+                self::fail($outcomes, $events, $byDraft, $chunk, $halt, false);
+                continue;
+            }
+            try {
+                $answer = $facta->getDrafts($chunk, $withDte ? ['include' => ['dte']] : []);
+            } catch (FactaError $error) {
+                self::fail($outcomes, $events, $byDraft, $chunk, $error, true);
+                $halt = self::stops($error) ? $error : null;
+                continue;
+            }
+            $rows = [];
+            foreach ($answer['borradores'] as $row) {
+                if (isset($row['borradorId']) && is_string($row['borradorId'])) {
+                    $rows[strtolower($row['borradorId'])] = $row;
+                }
+            }
+            $now = self::now();
+            foreach ($chunk as $id) {
+                foreach ($byDraft[$id] as $index) {
+                    $outcomes[$index] = isset($rows[$id])
+                        ? new EventOutcome($events[$index], EventOutcome::OK, ['borrador' => $rows[$id]], $now)
+                        : self::failed($events[$index], EventOutcome::UNAVAILABLE, FactaError::NOT_FOUND, 404, $now);
                 }
             }
         }

@@ -1703,6 +1703,56 @@ final class Facta
     }
 
     /**
+     * Reads many drafts of this key by id with the fewest calls: `GET /v1/drafts?ids=`, 100 ids per request (50 with
+     * `include => ['contenido']` or `['envelope']`, 25 with `['dte']`). Unlike {@see Facta::syncDrafts()} it is not a
+     * delta: a draft a person has open is returned with its real state. An id that does not exist or is not this key's
+     * comes back in `noEncontrados` (never an error, never told apart). The per-draft {@see Facta::getDraft()} stays
+     * for ONE draft; for several, use this.
+     *
+     * @param string[]             $ids     Draft ids (UUID). Repeats (any case) are asked once.
+     * @param array<string, mixed> $options `include` (list of `dte`, `contenido`, `envelope`), `timeoutMs`.
+     * @return array{borradores: array<int, array<string, mixed>>, noEncontrados: string[], solicitudes: int}
+     * @throws FactaError `capability_unsupported` when the server lacks `batchReads`.
+     * @throws \InvalidArgumentException On a value that is not a UUID.
+     */
+    public function getDrafts(array $ids, array $options = []): array
+    {
+        $options = $this->options($options, ['include']);
+        $include = $options['include'] ?? [];
+        if (!is_array($include) || array_diff($include, ['dte', 'contenido', 'envelope']) !== []) {
+            throw new \InvalidArgumentException('include is a list of "dte", "contenido" or "envelope".');
+        }
+        $unique = [];
+        foreach ($ids as $id) {
+            if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', (string) $id) !== 1) {
+                throw new \InvalidArgumentException('Every id must be a draft id (UUID).');
+            }
+            $unique[strtolower($id)] = true;
+        }
+        $result = ['borradores' => [], 'noEncontrados' => [], 'solicitudes' => 0];
+        if ($unique === []) {
+            return $result;
+        }
+        $this->requireCapability('batchReads');
+        $size = in_array('dte', $include, true) ? 25 : (in_array('contenido', $include, true) || in_array('envelope', $include, true) ? 50 : 100);
+        foreach (array_chunk(array_keys($unique), $size) as $chunk) {
+            $query = ['ids' => implode(',', $chunk)];
+            if ($include !== []) {
+                $query['include'] = implode(',', $include);
+            }
+            $page = $this->callArray('GET', '/v1/drafts' . self::queryString($query), null, $this->callOptions($options));
+            $result['solicitudes']++;
+            foreach (isset($page['borradores']) && is_array($page['borradores']) ? $page['borradores'] : [] as $row) {
+                $result['borradores'][] = $row;
+            }
+            foreach (isset($page['noEncontrados']) && is_array($page['noEncontrados']) ? $page['noEncontrados'] : [] as $missing) {
+                $result['noEncontrados'][] = (string) $missing;
+            }
+        }
+        return $result;
+    }
+
+    /**
      * The drafts that changed since a checkpoint (`GET /v1/drafts?cambiadosDesde=`): one call per page instead of
      * one per draft. Keep `cambiadosHasta` and pass it back as `$since` next time; the first time pass an ISO 8601
      * instant (or null for every draft). A draft a person has open in the app is not a change until it is released
@@ -1969,19 +2019,19 @@ final class Facta
 
     /**
      * Reads what this key may know about events, in batches: one `GET /v1/dte?codigos=` per at most 100 distinct
-     * documents (25 with `include`) and one drafts delta read per group of draft events: never one call per event.
+     * documents (25 with `include`) and one `GET /v1/drafts?ids=` per at most 100 draft ids: never one call per event.
      * Each outcome says `ok`, `unavailable` or `retryable`; a failure never hides the event, and after a 429 no
      * further request is made (`getRetryAfterMs()`). Data is the latest snapshot, not the state at the event's time.
      * Catalogue hints are returned `disabled` (read the record with `getCustomer()` / `getProduct()`).
      *
      * @param array<int, BillingEvent|CatalogEvent> $events
      * @param array<string, mixed>                  $options `include` (bool, also the Archivo DTE; needs `download`; 25 per read),
-     *        `maxDraftPages` (default 3), `timeoutMs`.
+     *        `timeoutMs`.
      * @return EventOutcome[] In the order of `$events`.
      */
     public function enrichEvents(array $events, array $options = []): array
     {
-        $options = $this->options($options, ['include', 'maxDraftPages']);
+        $options = $this->options($options, ['include']);
         return EventEnricher::run($this, $events, $options);
     }
 

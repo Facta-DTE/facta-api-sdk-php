@@ -246,6 +246,7 @@ $result['totales']['totalNoGravado']; // 50000, already inside totalPagar
 | `listCatalogChanges($since, $options)` | `GET /v1/catalog/changes?since=` | Ids and revisions of what changed; `catalog_cursor_expired` means read everything again. |
 | `getDocuments($codes, $options)` | `GET /v1/dte?codigos=` | Many documents at once: 100 codes per call (25 with `['include' => ['dte']]`). Also answers for rejected ones; unknown or foreign codes come back in `noEncontrados`. Needs `capabilities.batchReads`. |
 | `syncDrafts($since, $options)` | `GET /v1/drafts?cambiadosDesde=` | Only the drafts that changed since a checkpoint (`cambiadosHasta`), paged, bounded, optionally with each issued draft's Archivo DTE. `listDrafts()` also takes `changedSince` and `include`. |
+| `getDrafts($ids, $options)` | `GET /v1/drafts?ids=` | Many drafts of this key by id: 100 per call (50 with `contenido`/`envelope`, 25 with `dte`), real state even while a person has one open, unknown ids in `noEncontrados`. Needs `capabilities.batchReads`. |
 | `confirmDocumentsStorage($items)` | `POST /v1/dte/storage-confirmations` | Storage confirmations, 100 per call, one result per item. |
 | `listEvents($since, $filters, $limit)` / `pollEvents($handler, $store, $options)` | `GET /v1/eventos` | The billing event log (ids and states, 30 days): one page, or a bounded poll with your cursor store. `event_cursor_expired` is `EventCursorExpiredError`. Needs `capabilities.billingEvents`. |
 | `handleWebhook($body, $signature, $secret, $handler, $options)` / `enrichEvents($events)` | none / the batch reads above | Verifies a delivery, then hands your handler an `EventOutcome`; see «Events» below. |
@@ -371,6 +372,7 @@ The per-document methods (`getDocumentStatus()`, `getDraft()`, `confirmDocumentS
 | Instead of... | Use | Requests |
 |---|---|---|
 | `getDocumentStatus()` in a loop | `getDocuments($codes)` | `ceil(N / 100)` |
+| `getDraft()` per draft | `getDrafts($ids)` | `ceil(N / 100)` |
 | `listDrafts()` + `getDraft()` per draft, then `downloadDocument()` | `syncDrafts($checkpoint, ['include' => ['dte']])` | one per page of 25 |
 | `confirmDocumentStorage()` per document | `confirmDocumentsStorage($items)` | `ceil(N / 100)` |
 | one `downloadDocument('json')` per row after a listing | `listDocuments(['include' => ['dte']])` or `getDocuments($codes, ['include' => ['dte']])` | one per 25 rows |
@@ -414,7 +416,7 @@ $facta->handleWebhook(
 );
 ```
 
-**Enrichment.** By default the SDK reads the document or draft when an event arrives and hands you the event together with the data your key may read. Webhooks and the event log carry only identifiers and states. If you already have the data, or you only need to know that the state changed, set `'enrich' => false`: it is the best way to save requests, because it avoids the extra read, and then the SDK makes no request beyond the event pages themselves. Enrichment is batched (one `GET /v1/dte?codigos=` per at most 100 distinct documents, one drafts read per group, never one call per event) and uses the current state, not necessarily the state at the moment of the event. A failed read never drops the event: `unavailable` (the key lacks the scope, the document is gone, the server lacks `batchReads`) or `retryable` (a 429, whose `getRetryAfterMs()` you should respect, an outage, or a draft the bounded delta read did not reach). After a 429 no further request is made. A webhook request carries one event; to enrich a burst with one call per 100, queue the events and call `enrichEvents($events)`. Catching up on lost events and polling also spend requests: watch the `RateLimit-*` headers and wait `Retry-After` on a 429.
+**Enrichment.** By default the SDK reads the document or draft when an event arrives and hands you the event together with the data your key may read. Webhooks and the event log carry only identifiers and states. If you already have the data, or you only need to know that the state changed, set `'enrich' => false`: it is the best way to save requests, because it avoids the extra read, and then the SDK makes no request beyond the event pages themselves. Enrichment is batched (one `GET /v1/dte?codigos=` per at most 100 distinct documents, one `GET /v1/drafts?ids=` per at most 100 draft ids, never one call per event) and uses the current state, not necessarily the state at the moment of the event. A failed read never drops the event: `unavailable` (the key lacks the scope, the document or draft is gone, the server lacks `batchReads`) or `retryable` (a 429, whose `getRetryAfterMs()` you should respect, or an outage). After a 429 no further request is made. A webhook request carries one event; to enrich a burst with one call per 100, queue the events and call `enrichEvents($events)`. Catching up on lost events and polling also spend requests: watch the `RateLimit-*` headers and wait `Retry-After` on a 429.
 
 **Shared hosting: webhooks first.** A request cannot hold a socket open on shared hosting or FPM, and this release has no WebSocket client. Prefer a webhook. If your host cannot receive one, poll from cron with a persistent cursor:
 
@@ -623,12 +625,12 @@ calcula impuestos**: eso lo hace el servidor.
 * **Lecturas por lote y eventos de facturación:** `getDocuments($codigos)` consulta hasta 100 documentos por solicitud
   (25 con `include => ['dte']`; los rechazados también; los que no existen salen en `noEncontrados`),
   `syncDrafts($desde)` trae solo los borradores que cambiaron desde su punto de control (`cambiadosHasta`) y
-  `confirmDocumentsStorage()` confirma el almacenamiento de 100 en 100. Los métodos por documento siguen igual y no
+  `getDrafts($ids)` lee borradores por id (100 por solicitud) y `confirmDocumentsStorage()` confirma el almacenamiento de 100 en 100. Los métodos por documento siguen igual y no
   están obsoletos; para varios documentos, prefiera las listas. Los eventos (`dte.sealed`, `draft.issued`...) solo
   traen identificadores y estados: regístrelos con `createWebhook(['eventos' => [...], 'tiposDte' => [...]])` y
   recíbalos con `handleWebhook()`, que verifica la firma primero. **Por defecto el SDK consulta el documento o
   borrador cuando recibe un evento y se lo entrega junto con el evento** (en lote: una consulta por cada 100
-  documentos, nunca una por evento). Si usted ya tiene los datos o solo necesita saber que cambió el estado,
+  documentos y otra por cada 100 borradores por id, nunca una por evento). Si usted ya tiene los datos o solo necesita saber que cambió el estado,
   configure `'enrich' => false`: es la mejor forma de ahorrar solicitudes, porque evita la consulta adicional.
   Los datos consultados reflejan el estado actual, no necesariamente el del momento del evento; un 429 o una
   consulta que no se pudo hacer nunca borra el evento (`retryable` / `unavailable`). En hosting compartido use
