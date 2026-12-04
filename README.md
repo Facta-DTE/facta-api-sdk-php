@@ -4,8 +4,10 @@ PHP client for the [Facta DTE](https://factadte.com) API, El Salvador's electron
 invoicing service. It talks to the API over HTTPS; **it never signs a document and never
 computes tax**. Signing, totals, IVA, correlatives and validation happen on the server.
 
-> **Status: tier 1 (pre-release 0.3.0-beta.1; stable release 0.2.0).** Install the beta with
-> `composer require facta-dte/api:^0.3@beta`. Everything that needs only
+> **Events rollout:** production ships with the server's WebSocket stream off at first. Webhooks (`handleWebhook()`), `listEvents()` and `pollEvents()` work now; this SDK has no WebSocket client and does not need the stream.
+
+> **Status: tier 1 (stable release 0.4.0).** Install with
+> `composer require facta-dte/api:^0.4`. Everything that needs only
 > HTTP is implemented: issuing, prepare/sign, queries, downloads, invalidation, returns,
 > delivery, managed storage, the catalog, the catalogue changes feed and webhooks (see
 > [Methods](#methods)). The catalogue is always read through the API, also when the company
@@ -138,7 +140,7 @@ foreach ($result['unknownFields'] ?? [] as $warning) {
 
 ### Per-line notes (`items[].nota`)
 
-Once the API supports per-line notes, pass an optional `nota` string on an
+Pass an optional `nota` string on an
 invoice line. Facta prints it below that line's description on the customer's
 letter or ticket (where supported), including custom templates. It is **only
 for the printed sheet**: never part of the signed DTE, never transmitted to Hacienda, and
@@ -168,9 +170,9 @@ $result = $facta->issue([
   its printed representation. The signed amounts and document remain the same.
 * The two-step HTTP API refuses `items[].nota` on `prepare` (including an
   inherited product default) and accepts separate notes in `items` on
-  `/v1/dte/sign`. The current PHP `sign()` helper forwards only the
-  prepare token and document, so use `issue()` or drafts for notes with this
-  SDK. Never put notes inside `documento`.
+  `/v1/dte/sign`. `sign()` forwards an optional `items` list of the array you
+  pass it (add it beside the prepared result: `$prepared['items'] = [...]`), or use
+  `issue()` or drafts. Never put notes inside `documento`.
 
 ### Non-taxed lines (`noGravado`)
 
@@ -603,7 +605,7 @@ calcula impuestos**: eso lo hace el servidor.
   `::porcentaje()`, o el arreglo `['modo' => ..., 'valor' => ...]`) en 01, 03, 11 y 14; en 05/06 el servidor
   responde `global_discount_not_supported`. En la FSE, `incomeWithholding => ['mode' => 'per_line']` con
   `applyIncomeWithholding` en cada línea. `status()['capabilities']` dice si el servidor los admite.
-* **Notas por línea (`items[].nota`):** cuando la API las admita, envíelas en `issue()`
+* **Notas por línea (`items[].nota`):** envíelas en `issue()`
   o en un borrador. Se imprimen debajo del producto y nunca llegan a Hacienda ni al
   Archivo DTE. Hasta 300 caracteres y 3 saltos de línea; una cadena vacía elimina
   la nota predeterminada del producto para esa venta. Consulte

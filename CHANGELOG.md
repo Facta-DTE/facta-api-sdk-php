@@ -6,13 +6,23 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 ### Added
 
 - **Batch reads** (need `capabilities.batchReads`, otherwise `FactaError::CAPABILITY_UNSUPPORTED`). `getDocuments($codes, ['include' => ['dte']])` (`GET /v1/dte?codigos=`, 100 codes per request, 25 with `include`; answers for rejected documents; `noEncontrados`), `getDrafts($ids, $options)` (`GET /v1/drafts?ids=`, 100 per request, 50 with `contenido`/`envelope`, 25 with `dte`; real state of claimed drafts; `noEncontrados`), `syncDrafts($since, $options)` (`GET /v1/drafts?cambiadosDesde=`, bounded paging, `cambiadosHasta` checkpoint, `include` of `dte`), `confirmDocumentsStorage($items)` (`POST /v1/dte/storage-confirmations`, 100 per request) and `listDrafts()` options `changedSince` and `include` as a list. `listDrafts()` adds `cambiadosHasta` only when the server sends it. The per-document methods are unchanged and not deprecated; the docs prefer the list methods for loops.
 - **Billing events** (need `capabilities.billingEvents`). `listEvents($since, $filters, $limit)` returning an `EventPage` of typed `BillingEvent` objects, `EventCursorExpiredError` for `410 event_cursor_expired` (`getHead()`, `getRetentionFloor()`), `pollEvents($handler, $store, $options)` with a bounded page loop and a caller-supplied `EventCursorStore` (`FileEventCursorStore` for cron on shared hosting, `MemoryEventCursorStore`), `CatalogEvent`, `EventNames`. Webhook registration accepts `ambientes`, `tiposDte`, `origenes` and `incluirBorradores` (backward compatible: a catalogue-only webhook makes no extra request).
 - **`handleWebhook($rawBody, $signature, $secret, $handler, ['enrich' => true])`** verifies first, then hands the handler an `EventOutcome` (`enrichment`: `ok`, `disabled`, `unavailable`, `retryable`). Enrichment is on by default and batched (one `GET /v1/dte?codigos=` per at most 100 documents, one `GET /v1/drafts?ids=` per at most 100 draft ids); `'enrich' => false` makes no request. A 429 stops further requests and marks the events `retryable` with `getRetryAfterMs()`; no event is ever dropped on 403, 404 or 429. `enrichEvents($events)` enriches a queue.
 - `capabilities()` and `supports($name)` read the capability map of `/v1/status` once per client. `FactaError::CAPABILITY_UNSUPPORTED` (local, status 501) and `FactaError::EVENT_CURSOR_EXPIRED`.
-- No WebSocket client in this release (webhooks and cursor polling only); no new dependency.
+- No WebSocket client in this release (webhooks and cursor polling only); no new dependency. Production ships with the server's WebSocket stream off at first: webhooks, `listEvents()` and `pollEvents()` work now, and the PHP SDK never needs the stream (it is the TypeScript SDK's `subscribeEvents`, which needs `capabilities.billingEventStream`).
+
+## [0.3.0] - 2026-12-04
+
+Stable release of the 0.3.0 beta line. Per-line notes are now in production; install with `composer require facta-dte/api:^0.3`.
+
+### Changed
+
+- `sign()` now forwards an optional `items` list found in the array it receives (for per-line `nota`) beside `prepareToken` and `documento`; without it the request is unchanged.
 
 ## [0.3.0-beta.1] - 2026-12-03
 
