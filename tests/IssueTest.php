@@ -174,6 +174,21 @@ final class IssueTest extends ClientCase
         $this->assertArrayNotHasKey('X-Facta-Request-Fingerprint', self::request($fake, 1)['headers']);
     }
 
+    public function testSignForwardsPerLineItemsBesideTheDocument(): void
+    {
+        $fake = new FakeTransport([self::ok(self::SEALED)]);
+        $client = $this->client($fake, ['signKey' => self::SIGN_KEY]);
+        $client->sign([
+            'prepareToken' => 'tok.en',
+            'documento' => new \stdClass(),
+            'items' => [['nota' => 'Entregar por la tarde.'], ['nota' => '']],
+        ], ['idempotencyKey' => 's-2']);
+        $this->assertSame(
+            '{"prepareToken":"tok.en","documento":{},"items":[{"nota":"Entregar por la tarde."},{"nota":""}]}',
+            (string) self::request($fake)['body']
+        );
+    }
+
     public function testSignRefusesAnythingThatIsNotAPreparedResult(): void
     {
         $client = $this->client(new FakeTransport([]));

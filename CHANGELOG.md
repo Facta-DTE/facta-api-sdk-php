@@ -6,6 +6,14 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-04
+
+Stable release of the 0.3.0 beta line. Per-line notes are now in production; install with `composer require facta-dte/api:^0.3`.
+
+### Changed
+
+- `sign()` now forwards an optional `items` list found in the array it receives (for per-line `nota`) beside `prepareToken` and `documento`; without it the request is unchanged.
+
 ## [0.3.0-beta.1] - 2026-12-03
 
 **Pre-release.** `composer require facta-dte/api:^0.3@beta`; 0.2.0 stays the stable release. `nota` needs the per-line notes API: on staging now, on production with the next API promotion.
