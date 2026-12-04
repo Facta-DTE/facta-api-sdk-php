@@ -39,7 +39,7 @@ use Facta\Api\Support\Warnings;
  */
 final class Facta
 {
-    public const VERSION = '0.3.0-beta.1';
+    public const VERSION = '0.3.0';
 
     public const DEFAULT_BASE_URL = 'https://hcnvknpsbadplnfcflxx.supabase.co/functions/v1/api-v1';
 
@@ -421,7 +421,8 @@ final class Facta
      * UNCHANGED: the server checks a MAC over its canonical hash, so one altered cent is refused
      * instead of signed.
      *
-     * @param array<string, mixed> $prepared The array returned by prepare().
+     * @param array<string, mixed> $prepared The array returned by prepare(). An optional `items` list
+     *                                       (one `{nota}` per line, in order) is sent beside the document.
      * @param array<string, mixed> $options  `idempotencyKey`, `timeoutMs`, `headers`.
      * @return array<string, mixed> Same shape as {@see Facta::issue()}.
      * @throws FactaError
@@ -436,7 +437,12 @@ final class Facta
             throw new \InvalidArgumentException('sign() needs the result of prepare(), with prepareToken and documento.');
         }
         $this->lastWarningHeader = null;
-        $result = $this->callArray('POST', '/v1/dte/sign', ['prepareToken' => $token, 'documento' => $document], $options);
+        $body = ['prepareToken' => $token, 'documento' => $document];
+        // Per-line notes travel beside the document, never inside it (prepare refuses them).
+        if (isset($prepared['items']) && is_array($prepared['items'])) {
+            $body['items'] = $prepared['items'];
+        }
+        $result = $this->callArray('POST', '/v1/dte/sign', $body, $options);
         return Warnings::attach($result, $this->lastWarningHeader);
     }
 
