@@ -4,8 +4,10 @@ PHP client for the [Facta DTE](https://factadte.com) API, El Salvador's electron
 invoicing service. It talks to the API over HTTPS; **it never signs a document and never
 computes tax**. Signing, totals, IVA, correlatives and validation happen on the server.
 
-> **Status: tier 1 (stable release 0.3.0).** Install with
-> `composer require facta-dte/api:^0.3`. Everything that needs only
+> **Events rollout:** production ships with the server's WebSocket stream off at first. Webhooks (`handleWebhook()`), `listEvents()` and `pollEvents()` work now; this SDK has no WebSocket client and does not need the stream.
+
+> **Status: tier 1 (stable release 0.4.0).** Install with
+> `composer require facta-dte/api:^0.4`. Everything that needs only
 > HTTP is implemented: issuing, prepare/sign, queries, downloads, invalidation, returns,
 > delivery, managed storage, the catalog, the catalogue changes feed and webhooks (see
 > [Methods](#methods)). The catalogue is always read through the API, also when the company
@@ -244,7 +246,14 @@ $result['totales']['totalNoGravado']; // 50000, already inside totalPagar
 | `listCustomers()` ... `searchProducts()` | `/v1/customers`, `/v1/products` | Always through the API, in every catalogue mode. Single records carry `revision` when the company shares its data key. |
 | `createCustomer()` ... `deactivateProduct()` | same | Needs `catalog:write` and the company's «administrar desde el API» switch. `updateCustomer` / `updateProduct` accept `ifMatch` (the `revision` you read). |
 | `listCatalogChanges($since, $options)` | `GET /v1/catalog/changes?since=` | Ids and revisions of what changed; `catalog_cursor_expired` means read everything again. |
-| `createWebhook()` / `listWebhooks()` / `getWebhook()` / `updateWebhook()` / `deleteWebhook()` / `rotateWebhookSecret()` / `testWebhook()` | `/v1/webhooks...` | Scope `catalog:read`. The secret is shown once. |
+| `getDocuments($codes, $options)` | `GET /v1/dte?codigos=` | Many documents at once: 100 codes per call (25 with `['include' => ['dte']]`). Also answers for rejected ones; unknown or foreign codes come back in `noEncontrados`. Needs `capabilities.batchReads`. |
+| `syncDrafts($since, $options)` | `GET /v1/drafts?cambiadosDesde=` | Only the drafts that changed since a checkpoint (`cambiadosHasta`), paged, bounded, optionally with each issued draft's Archivo DTE. `listDrafts()` also takes `changedSince` and `include`. |
+| `getDrafts($ids, $options)` | `GET /v1/drafts?ids=` | Many drafts of this key by id: 100 per call (50 with `contenido`/`envelope`, 25 with `dte`), real state even while a person has one open, unknown ids in `noEncontrados`. Needs `capabilities.batchReads`. |
+| `confirmDocumentsStorage($items)` | `POST /v1/dte/storage-confirmations` | Storage confirmations, 100 per call, one result per item. |
+| `listEvents($since, $filters, $limit)` / `pollEvents($handler, $store, $options)` | `GET /v1/eventos` | The billing event log (ids and states, 30 days): one page, or a bounded poll with your cursor store. `event_cursor_expired` is `EventCursorExpiredError`. Needs `capabilities.billingEvents`. |
+| `handleWebhook($body, $signature, $secret, $handler, $options)` / `enrichEvents($events)` | none / the batch reads above | Verifies a delivery, then hands your handler an `EventOutcome`; see «Events» below. |
+| `capabilities()` / `supports($name)` | `GET /v1/status` | The server's capability map, read once per client. |
+| `createWebhook()` / `listWebhooks()` / `getWebhook()` / `updateWebhook()` / `deleteWebhook()` / `rotateWebhookSecret()` / `testWebhook()` | `/v1/webhooks...` | Scope `catalog:read` for catalogue events; billing events add `query` or `draft` (see «Events»). The secret is shown once. |
 | `createDraft()` / `listDrafts()` / `getDraft()` / `getDraftByKey()` / `updateDraft()` / `cancelDraft()` / `issueDraft()` | `/v1/drafts...` | Scope `draft` (`issueDraft` also `issue` and the sign key). Leave an invoice for a person of the company to review and issue. See below. |
 | `Webhook::verify()` / `Webhook::constructEvent()` | none | Verifies `Facta-Signature` on your receiver (see below). |
 | `listHolding()` / `getContract()` | `/v1/dte/holding`, `/v1/openapi.json` | |
@@ -357,6 +366,72 @@ $event = Webhook::constructEvent($secret, $_SERVER['HTTP_FACTA_SIGNATURE'] ?? nu
 ```
 
 The retired sealed inbox (`POST /v1/catalog/changes` and `/v1/catalog/changes/{id}`) answers `410 inbox_retired`.
+
+#### Following many documents: lists first
+
+The per-document methods (`getDocumentStatus()`, `getDraft()`, `confirmDocumentStorage()`, `downloadDocument()`) stay supported and are not deprecated: they are the natural way to look up ONE document. To follow many, prefer the list methods, which cost a fixed number of requests per cycle against the key's hourly and daily ceiling:
+
+| Instead of... | Use | Requests |
+|---|---|---|
+| `getDocumentStatus()` in a loop | `getDocuments($codes)` | `ceil(N / 100)` |
+| `getDraft()` per draft | `getDrafts($ids)` | `ceil(N / 100)` |
+| `listDrafts()` + `getDraft()` per draft, then `downloadDocument()` | `syncDrafts($checkpoint, ['include' => ['dte']])` | one per page of 25 |
+| `confirmDocumentStorage()` per document | `confirmDocumentsStorage($items)` | `ceil(N / 100)` |
+| one `downloadDocument('json')` per row after a listing | `listDocuments(['include' => ['dte']])` or `getDocuments($codes, ['include' => ['dte']])` | one per 25 rows |
+
+```php
+$found = $facta->getDocuments($codes);                  // ['documentos', 'noEncontrados', 'solicitudes']
+$sync  = $facta->syncDrafts($checkpoint);               // first time: an ISO 8601 date, or null for everything
+$checkpoint = $sync['cambiadosHasta'];                   // keep it; ['hayMas'] says the bounded loop stopped early
+```
+
+These calls need `capabilities.batchReads`; against an older server they throw `FactaError::CAPABILITY_UNSUPPORTED` (status 501) after one status read.
+
+#### Events: webhooks, or polling from a cron job
+
+Billing events tell you that something changed, with ids and states only (`dte.signed`, `dte.sealed`, `dte.rejected`, `dte.invalidated`, `contingency.sealed`, `invalidation.sealed`, `return.*`, and `draft.*`). They are kept 30 days and each has an `eventId` (deduplicate on it: delivery is at least once) and a `cursor`, a decimal string.
+
+Register by name and narrow with filters (the catalogue webhooks you already have keep working untouched):
+
+```php
+$hook = $facta->createWebhook([
+    'url' => 'https://example.com/facta-hook',
+    'eventos' => ['dte.sealed', 'dte.rejected'],
+    'tiposDte' => ['01', '03'],          // also: ambientes, origenes, incluirBorradores (draft events)
+]);                                       // keep $hook['secreto']
+```
+
+Receive them. `handleWebhook()` verifies the raw body first and throws `WebhookVerificationError` if it cannot be trusted; then your handler gets an `EventOutcome`. A handler that throws leaves the delivery unremembered, so Facta's retry is not taken for a replay.
+
+```php
+$facta->handleWebhook(
+    file_get_contents('php://input'),
+    $_SERVER['HTTP_FACTA_SIGNATURE'] ?? null,
+    $secret,
+    function (Facta\Api\Events\EventOutcome $outcome): void {
+        $event = $outcome->getEvent();                 // BillingEvent (or CatalogEvent for catalogue hints)
+        if ($outcome->isEnriched()) {
+            $document = $outcome->getData()['documento'];   // or ['borrador'] for draft events
+        }                                               // getEnrichment(): ok | disabled | unavailable | retryable
+    },
+    ['enrich' => true, 'store' => $replayStore]         // enrich is the default
+);
+```
+
+**Enrichment.** By default the SDK reads the document or draft when an event arrives and hands you the event together with the data your key may read. Webhooks and the event log carry only identifiers and states. If you already have the data, or you only need to know that the state changed, set `'enrich' => false`: it is the best way to save requests, because it avoids the extra read, and then the SDK makes no request beyond the event pages themselves. Enrichment is batched (one `GET /v1/dte?codigos=` per at most 100 distinct documents, one `GET /v1/drafts?ids=` per at most 100 draft ids, never one call per event) and uses the current state, not necessarily the state at the moment of the event. A failed read never drops the event: `unavailable` (the key lacks the scope, the document or draft is gone, the server lacks `batchReads`) or `retryable` (a 429, whose `getRetryAfterMs()` you should respect, or an outage). After a 429 no further request is made. A webhook request carries one event; to enrich a burst with one call per 100, queue the events and call `enrichEvents($events)`. Catching up on lost events and polling also spend requests: watch the `RateLimit-*` headers and wait `Retry-After` on a 429.
+
+**Shared hosting: webhooks first.** A request cannot hold a socket open on shared hosting or FPM, and this release has no WebSocket client. Prefer a webhook. If your host cannot receive one, poll from cron with a persistent cursor:
+
+```php
+$store = new Facta\Api\Events\FileEventCursorStore('/home/me/private/facta-cursors');   // outside the web root
+$facta->pollEvents(function ($outcome) { /* write to your database, idempotent on getEventId() */ }, $store, [
+    'filters' => ['eventos' => ['dte.sealed']],
+    'maxPages' => 10,                  // bounded per run; the result says ['hasMore']
+    'enrich' => false,
+]);
+```
+
+The cursor moves only after your handler returned, so a crash re-delivers; the first run starts from now. `listEvents()` gives one page by hand. A cursor older than 30 days throws `EventCursorExpiredError`: read your documents again, then `$store->set($key, $e->getHead())`.
 
 #### Drafts
 
@@ -549,6 +624,21 @@ calcula impuestos**: eso lo hace el servidor.
   como `noGravado`.
 * **Borradores:** `createDraft()` y `updateDraft()` también avisan de campos desconocidos (`unknownFields`,
   `factaWarning`). El campo ignorado no queda en el borrador: corríjalo y guarde una versión nueva.
+* **Lecturas por lote y eventos de facturación:** `getDocuments($codigos)` consulta hasta 100 documentos por solicitud
+  (25 con `include => ['dte']`; los rechazados también; los que no existen salen en `noEncontrados`),
+  `syncDrafts($desde)` trae solo los borradores que cambiaron desde su punto de control (`cambiadosHasta`) y
+  `getDrafts($ids)` lee borradores por id (100 por solicitud) y `confirmDocumentsStorage()` confirma el almacenamiento de 100 en 100. Los métodos por documento siguen igual y no
+  están obsoletos; para varios documentos, prefiera las listas. Los eventos (`dte.sealed`, `draft.issued`...) solo
+  traen identificadores y estados: regístrelos con `createWebhook(['eventos' => [...], 'tiposDte' => [...]])` y
+  recíbalos con `handleWebhook()`, que verifica la firma primero. **Por defecto el SDK consulta el documento o
+  borrador cuando recibe un evento y se lo entrega junto con el evento** (en lote: una consulta por cada 100
+  documentos y otra por cada 100 borradores por id, nunca una por evento). Si usted ya tiene los datos o solo necesita saber que cambió el estado,
+  configure `'enrich' => false`: es la mejor forma de ahorrar solicitudes, porque evita la consulta adicional.
+  Los datos consultados reflejan el estado actual, no necesariamente el del momento del evento; un 429 o una
+  consulta que no se pudo hacer nunca borra el evento (`retryable` / `unavailable`). En hosting compartido use
+  webhooks; si no puede recibirlos, `pollEvents()` desde un cron con un `FileEventCursorStore` (el cursor avanza
+  solo después de que su función terminó). No hay cliente WebSocket en PHP. Un cursor de más de 30 días lanza
+  `EventCursorExpiredError`.
 * **Firmado sin transmitir:** si `FactaError::isSignedNotTransmitted()` es verdadero, el documento ya está firmado
   y su correlativo gastado. **No emita otro**: termine ese documento con
   `retryDocument($e->signedNotTransmitted()['codigoGeneracion'])`. `listPendingDocuments()` lista los pendientes.

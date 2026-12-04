@@ -2440,6 +2440,97 @@ paths:
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "429": { $ref: "#/components/responses/Techo" }
         "503": { $ref: "#/components/responses/NoDisponible" }
+  /v1/eventos:
+    get:
+      tags: [Cambios y webhooks]
+      operationId: listarEventos
+      summary: Eventos de facturación desde un cursor
+      description: |
+        **Alcance: `query` (o `dte:read`) para documentos; `draft` (o
+        `drafts:read`) para borradores.** El registro durable de los eventos de
+        facturación (los mismos que un webhook entrega), para quien estuvo caído
+        o no registró un webhook. Cada evento trae **solo ids y estados**
+        (etiqueta «Cambios y webhooks»); los datos del documento se leen aparte.
+
+        Sin `since`, la página es vacía y `siguiente` es la cabeza actual:
+        empiece desde ahora. Con `since=0`, desde el evento más antiguo que se
+        conserva (30 días). Mande siempre el `siguiente` de la respuesta
+        anterior; `hasMore: true` quiere decir que hay otra página. La
+        empresa, el ambiente y las llaves salen de su llave, no de la consulta.
+        Un `since` anterior a lo que se conserva contesta `410
+        event_cursor_expired` con `retentionFloor` y `head`: liste de nuevo sus
+        documentos y siga desde `head`. Un `since` posterior al último evento es
+        `400`.
+
+        Los eventos de borrador piden `incluirBorradores=true`. Una página puede
+        venir vacía y con `hasMore: true` si los eventos que revisó no coinciden
+        con sus filtros: siga con `siguiente`. Cuenta contra el techo de la
+        llave como cualquier otra petición.
+      parameters:
+        - { name: since, in: query, required: false, schema: { type: string, pattern: "^[0-9]{1,18}$" }, description: El `siguiente` de la página anterior. }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+        - { name: eventos, in: query, required: false, schema: { type: string }, description: Nombres separados por comas. Sin él, todos los de documentos. }
+        - { name: tiposDte, in: query, required: false, schema: { type: string }, description: "Tipos separados por comas (`01,03`). Un evento sin tipo (contingencia, retorno) no coincide con este filtro." }
+        - { name: origenes, in: query, required: false, schema: { type: string }, description: "`api`, `app`, `operator`, `unknown`, separados por comas." }
+        - { name: incluirBorradores, in: query, required: false, schema: { type: boolean, default: false } }
+      responses:
+        "200":
+          description: La página.
+          content: { application/json: { schema: { $ref: "#/components/schemas/EventosPagina" } } }
+        "400": { $ref: "#/components/responses/CatalogoPeticionInvalida" }
+        "401": { $ref: "#/components/responses/NoAutorizado" }
+        "403": { $ref: "#/components/responses/Prohibido" }
+        "410":
+          description: "`event_cursor_expired`: ese cursor es anterior a lo que Facta conserva. `details.retentionFloor` y `details.head`."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "429": { $ref: "#/components/responses/Techo" }
+        "503": { $ref: "#/components/responses/NoDisponible" }
+  /v1/dte/storage-confirmations:
+    post:
+      tags: [Almacenamiento]
+      operationId: confirmarAlmacenamientoPorLote
+      summary: Informar que ya guardó el JSON de varios documentos sellados
+      description: |
+        **Alcance: `issue`.** Lo mismo que `POST /v1/dte/{codigoGeneracion}/storage-confirmation`
+        para hasta 100 documentos en una llamada: cada elemento lleva su
+        `codigoGeneracion`, su `donde` y su `sha256` y recibe **el mismo juicio** que la
+        ruta por documento (mismas comprobaciones, mismos códigos de error, mismo
+        resultado guardado). La respuesta es **por elemento**: uno que falla (`not_found`,
+        `storage_hash_mismatch`…) no impide que se registren los demás. Es idempotente
+        por elemento: repetir el lote contesta `yaConfirmado: true` y conserva la
+        primera fuente. Un cuerpo mal formado (lista vacía, más de 100, un código
+        o un hash con mala forma) es 400 y no registra nada. La ruta por documento
+        sigue disponible y sin cambios; para varios documentos, prefiera esta.
+      security: [{ FactaApiKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirmaciones]
+              properties:
+                confirmaciones:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [codigoGeneracion, donde, sha256]
+                    properties:
+                      codigoGeneracion: { type: string, format: uuid }
+                      donde: { type: string, minLength: 1, maxLength: 200, description: "Nombre corto del lugar donde lo guardó. Nunca una ruta con secretos." }
+                      sha256: { type: string, pattern: "^[a-fA-F0-9]{64}$", description: "SHA-256 del archivo JSON guardado." }
+      responses:
+        "200":
+          description: Un resultado por confirmación, en el orden recibido (aunque algunas hayan fallado).
+          content: { application/json: { schema: { $ref: "#/components/schemas/StorageConfirmations" } } }
+        "400": { description: Cuerpo inválido (lista vacía, más de 100 elementos, código o hash con mala forma)., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { $ref: "#/components/responses/NoAutorizado" }
+        "403": { $ref: "#/components/responses/Prohibido" }
+        "429": { $ref: "#/components/responses/Techo" }
+        "503": { $ref: "#/components/responses/NoDisponible" }
+
   /v1/webhooks:
     post:
       tags: [Cambios y webhooks]
@@ -3588,6 +3679,7 @@ components:
                 - catalog_record_inactive
                 - catalog_search_too_broad
                 - catalog_cursor_expired
+                - event_cursor_expired
                 - webhook_limit_reached
                 - webhook_duplicate
                 - temporary_copy_expired

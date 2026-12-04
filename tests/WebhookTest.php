@@ -230,6 +230,6 @@ final class WebhookTest extends ClientCase
 
     public function testTheClientVersionIsTheProposedRelease(): void
     {
-        $this->assertSame('0.3.0', Facta::VERSION);
+        $this->assertSame('0.4.0', Facta::VERSION);
     }
 }

@@ -65,6 +65,8 @@ class FactaError extends \Exception
     public const CATALOG_RECORD_INACTIVE = 'catalog_record_inactive';
     public const CATALOG_SEARCH_TOO_BROAD = 'catalog_search_too_broad';
     public const CATALOG_CURSOR_EXPIRED = 'catalog_cursor_expired';
+    /** HTTP 410 from `listEvents()`: the cursor is older than the 30 days Facta keeps. Thrown as {@see EventCursorExpiredError}. */
+    public const EVENT_CURSOR_EXPIRED = 'event_cursor_expired';
     public const DATA_GRANT_UNAVAILABLE = 'data_grant_unavailable';
     public const DATA_GRANT_REVOKED = 'data_grant_revoked';
     public const DATA_EPOCH_STALE = 'data_epoch_stale';
@@ -123,6 +125,8 @@ class FactaError extends \Exception
     public const INTERNAL_ERROR = 'internal_error';
     public const OPERATION_OUTCOME_UNKNOWN = 'operation_outcome_unknown';
     public const ARCHIVE_INTEGRITY_ERROR = 'archive_integrity_error';
+    /** Not from the server (status 501): this API server does not advertise the capability the call needs (`batchReads`, `billingEvents`). */
+    public const CAPABILITY_UNSUPPORTED = 'capability_unsupported';
     /** Not from the server: the request never got an answer. */
     public const NETWORK_ERROR = 'network_error';
 
