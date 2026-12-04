@@ -4,6 +4,12 @@ declare(strict_types=1);
 
 namespace Facta\Api;
 
+use Facta\Api\Events\BillingEvent;
+use Facta\Api\Events\CatalogEvent;
+use Facta\Api\Events\EventCursorStore;
+use Facta\Api\Events\EventNames;
+use Facta\Api\Events\EventOutcome;
+use Facta\Api\Events\EventPage;
 use Facta\Api\Http\Response;
 use Facta\Api\Http\Transport;
 use Facta\Api\Http\TransportException;
@@ -12,6 +18,7 @@ use Facta\Api\Json\Json;
 use Facta\Api\Support\Catalog;
 use Facta\Api\Support\Delivery;
 use Facta\Api\Support\Diagnostics;
+use Facta\Api\Support\EventEnricher;
 use Facta\Api\Support\ManagedStorage;
 use Facta\Api\Support\NonTaxedLines;
 use Facta\Api\Support\Redactor;
@@ -108,6 +115,8 @@ final class Facta
     private $lastWarningHeader = null;
     /** @var array<string, mixed>|null The capability numbers of `/v1/storage/status`, read once per client. */
     private $storageCapabilities = null;
+    /** @var array<string, mixed>|null `capabilities` of `/v1/status`, read once per client. */
+    private $statusCapabilities = null;
 
     /**
      * @param array<string, mixed> $options
@@ -249,6 +258,7 @@ final class Facta
     public function status(array $options = []): array
     {
         $status = $this->callArray('GET', '/v1/status', null, $this->options($options, []));
+        $this->statusCapabilities = isset($status['capabilities']) && is_array($status['capabilities']) ? $status['capabilities'] : [];
         return $status;
     }
 
@@ -1493,14 +1503,21 @@ final class Facta
      * ONCE: keep it, and verify every delivery with {@see \Facta\Api\Webhook::verify()}.
      * The URL must be https on port 443 and public.
      *
-     * @param array<string, mixed> $input   `url` (required), `eventos` (string[], empty = all), `descripcion`.
+     * Billing events (`dte.sealed`, `draft.issued`...) are subscribed by name in `eventos` and narrowed with
+     * `ambientes`, `tiposDte`, `origenes` and `incluirBorradores`; with no `eventos` you keep receiving the catalogue
+     * hints only, as before. Each applicable scope is required (`query` or `dte:read` for documents, `draft` or
+     * `drafts:read` plus `incluirBorradores => true` for drafts). Receive them with {@see Facta::handleWebhook()}.
+     *
+     * @param array<string, mixed> $input   `url` (required), `eventos` (string[], empty = all of the catalogue), `descripcion`,
+     *                                      `ambientes`, `tiposDte`, `origenes` (string[]), `incluirBorradores` (bool).
      * @param array<string, mixed> $options
      * @return array<string, mixed> `id`, `url`, `eventos`, `activo`, `secreto`, ...
      * @throws FactaError
      */
     public function createWebhook(array $input, array $options = []): array
     {
-        $body = self::webhookBody($input, ['url', 'eventos', 'descripcion'], true);
+        $body = self::webhookBody($input, ['url', 'eventos', 'descripcion', 'ambientes', 'tiposDte', 'origenes', 'incluirBorradores'], true);
+        $this->requireBillingEventsForWebhook($body);
         return $this->callArray('POST', '/v1/webhooks', $body, $this->options($options, ['idempotencyKey']));
     }
 
@@ -1531,7 +1548,8 @@ final class Facta
      * Changes the URL, the events, the description, or switches the webhook on and off
      * (`['activo' => true]` also clears the failure count after Facta switched it off).
      *
-     * @param array<string, mixed> $changes `url`, `eventos`, `descripcion` (null clears), `activo`.
+     * @param array<string, mixed> $changes `url`, `eventos`, `descripcion` (null clears), `activo`, and the billing filters
+     *                                      `ambientes`, `tiposDte`, `origenes`, `incluirBorradores`.
      * @param array<string, mixed> $options
      * @return array<string, mixed>
      * @throws FactaError
@@ -1539,7 +1557,8 @@ final class Facta
     public function updateWebhook(string $webhookId, array $changes, array $options = []): array
     {
         $id = Catalog::requireId($webhookId, 'webhook');
-        $body = self::webhookBody($changes, ['url', 'eventos', 'descripcion', 'activo'], false);
+        $body = self::webhookBody($changes, ['url', 'eventos', 'descripcion', 'activo', 'ambientes', 'tiposDte', 'origenes', 'incluirBorradores'], false);
+        $this->requireBillingEventsForWebhook($body);
         return $this->callArray('PATCH', '/v1/webhooks/' . rawurlencode($id), $body, $this->options($options, []));
     }
 
@@ -1582,6 +1601,445 @@ final class Facta
         return $this->callArray('POST', $path, null, $this->options($options, ['idempotencyKey']));
     }
 
+    // --- Batch reads and billing events ----------------------------------------------------------
+    //
+    // A program that follows many documents pays a fixed number of calls per cycle, not one per document:
+    // `getDocuments()` (100 codes per call), `syncDrafts()` (a delta since a checkpoint) and
+    // `confirmDocumentsStorage()` (100 confirmations per call). The per-document methods stay supported and are
+    // not deprecated; they are the natural way to look up ONE document. Events (`listEvents()`, `pollEvents()`,
+    // `handleWebhook()`) say that something changed: ids and states only, the data is read apart, in batches.
+
+    /**
+     * The capability map of `GET /v1/status` (`capabilities`), read once per client and cached. A transient
+     * failure is not cached. `status()` refreshes it.
+     *
+     * @param array<string, mixed> $options `timeoutMs`.
+     * @return array<string, mixed>
+     * @throws FactaError
+     */
+    public function capabilities(array $options = []): array
+    {
+        if ($this->statusCapabilities === null) {
+            $this->status($options);
+        }
+        return $this->statusCapabilities ?? [];
+    }
+
+    /**
+     * True when the server advertises `$capability` (`batchReads`: true; `billingEvents`: 1 or more). A server that
+     * predates it does not, and the calls that need it fail with `capability_unsupported` instead of a bare 404.
+     *
+     * @throws FactaError When `/v1/status` cannot be read.
+     */
+    public function supports(string $capability): bool
+    {
+        $value = $this->capabilities()[$capability] ?? null;
+        return $value === true || (is_int($value) && $value >= 1);
+    }
+
+    /** @throws FactaError `capability_unsupported` (status 501) when the server lacks `$capability`. */
+    private function requireCapability(string $capability): void
+    {
+        if (!$this->supports($capability)) {
+            throw new FactaError(
+                FactaError::CAPABILITY_UNSUPPORTED,
+                'This API server does not advertise capabilities.' . $capability . '.',
+                501
+            );
+        }
+    }
+
+    /**
+     * Looks up many documents with the fewest calls: `GET /v1/dte?codigos=` for at most 100 codes per call (25 with
+     * `include => ['dte']`, which adds the Archivo DTE to each row and needs the `download` scope). Answers for
+     * rejected and unsealed documents too. Codes that do not exist, or are not this company's in this environment,
+     * come back in `noEncontrados` (never an error, never told apart). The per-document
+     * {@see Facta::getDocumentStatus()} remains for ONE document; for several, use this.
+     *
+     * @param string[]             $codes   Generation codes (UUID). Repeats (any case) are asked once.
+     * @param array<string, mixed> $options `include` (`['dte']`), `timeoutMs`.
+     * @return array{documentos: array<int, array<string, mixed>>, noEncontrados: string[], solicitudes: int}
+     *         `solicitudes` is how many requests were made: ceil(distinct codes / 100), or / 25 with include.
+     * @throws FactaError `capability_unsupported` when the server lacks `batchReads`.
+     * @throws \InvalidArgumentException On a value that is not a UUID.
+     */
+    public function getDocuments(array $codes, array $options = []): array
+    {
+        $options = $this->options($options, ['include']);
+        $withDte = false;
+        if (isset($options['include'])) {
+            if (!is_array($options['include']) || array_diff($options['include'], ['dte']) !== []) {
+                throw new \InvalidArgumentException('include must be a list with "dte" or nothing.');
+            }
+            $withDte = in_array('dte', $options['include'], true);
+        }
+        $unique = [];
+        foreach ($codes as $code) {
+            if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', (string) $code) !== 1) {
+                throw new \InvalidArgumentException('Every code must be a generation code (UUID).');
+            }
+            $unique[strtolower($code)] = true;
+        }
+        $result = ['documentos' => [], 'noEncontrados' => [], 'solicitudes' => 0];
+        if ($unique === []) {
+            return $result;
+        }
+        $this->requireCapability('batchReads');
+        foreach (array_chunk(array_keys($unique), $withDte ? 25 : 100) as $chunk) {
+            $query = ['codigos' => implode(',', $chunk)];
+            if ($withDte) {
+                $query['include'] = 'dte';
+            }
+            $page = $this->callArray('GET', '/v1/dte' . self::queryString($query), null, $this->callOptions($options));
+            $result['solicitudes']++;
+            foreach (isset($page['documentos']) && is_array($page['documentos']) ? $page['documentos'] : [] as $row) {
+                $result['documentos'][] = $row;
+            }
+            foreach (isset($page['noEncontrados']) && is_array($page['noEncontrados']) ? $page['noEncontrados'] : [] as $missing) {
+                $result['noEncontrados'][] = (string) $missing;
+            }
+        }
+        return $result;
+    }
+
+    /**
+     * The drafts that changed since a checkpoint (`GET /v1/drafts?cambiadosDesde=`): one call per page instead of
+     * one per draft. Keep `cambiadosHasta` and pass it back as `$since` next time; the first time pass an ISO 8601
+     * instant (or null for every draft). A draft a person has open in the app is not a change until it is released
+     * or issued, and changes of the last two seconds arrive on the next call.
+     *
+     * @param string|null          $since   An ISO 8601 instant, or the `cambiadosHasta` of the previous call.
+     * @param array<string, mixed> $options `include` (list of `dte` to add each issued draft's Archivo DTE, needs
+     *        `download`, 25 per page; `contenido`, 50 per page), `limit` (page size), `maxPages` (default 10: the
+     *        loop is bounded; `hayMas` tells whether it stopped early), `timeoutMs`.
+     * @return array{borradores: array<int, array<string, mixed>>, cambiadosHasta: string|null, hayMas: bool, solicitudes: int}
+     * @throws FactaError `capability_unsupported` when the server lacks `batchReads`.
+     */
+    public function syncDrafts(?string $since = null, array $options = []): array
+    {
+        $options = $this->options($options, ['include', 'limit', 'maxPages']);
+        $maxPages = $options['maxPages'] ?? 10;
+        if (!is_int($maxPages) || $maxPages < 1) {
+            throw new \InvalidArgumentException('maxPages must be a positive integer.');
+        }
+        $include = $options['include'] ?? [];
+        if (!is_array($include) || array_diff($include, ['dte', 'contenido', 'envelope']) !== []) {
+            throw new \InvalidArgumentException('include is a list of "dte", "contenido" or "envelope".');
+        }
+        $limit = $options['limit'] ?? (in_array('dte', $include, true) ? 25 : (in_array('contenido', $include, true) || in_array('envelope', $include, true) ? 50 : 200));
+        $this->requireCapability('batchReads');
+
+        $position = $since !== null && $since !== '' ? $since : '1970-01-01T00:00:00Z';
+        $checkpoint = $since !== null && $since !== '' ? $since : null;
+        $result = ['borradores' => [], 'cambiadosHasta' => $checkpoint, 'hayMas' => false, 'solicitudes' => 0];
+        for ($pages = 0; $pages < $maxPages; $pages++) {
+            $page = $this->listDrafts([
+                'changedSince' => $position,
+                'limit' => $limit,
+                'include' => $include === [] ? null : implode(',', $include),
+            ] + $this->callOptions($options));
+            $result['solicitudes']++;
+            foreach ($page['borradores'] as $row) {
+                $result['borradores'][] = $row;
+            }
+            if (isset($page['cambiadosHasta']) && is_string($page['cambiadosHasta'])) {
+                $result['cambiadosHasta'] = $page['cambiadosHasta'];
+            }
+            $result['hayMas'] = $page['siguiente'] !== null;
+            if ($page['siguiente'] === null) {
+                return $result;
+            }
+            $position = $page['siguiente'];
+        }
+        return $result;
+    }
+
+    /**
+     * Tells Facta that you stored the JSON of many sealed documents (`POST /v1/dte/storage-confirmations`, scope
+     * `issue`), 100 per call. Each item gets the single route's own judgement and a result of its own, so one bad
+     * item does not stop the others; repeating it is safe (`yaConfirmado`). The per-document
+     * {@see Facta::confirmDocumentStorage()} stays for one document.
+     *
+     * @param array<int, array<string, mixed>> $confirmations Each `['codigoGeneracion' => UUID, 'where' => short name of the place,
+     *        and exactly one of 'sha256' or 'bytes']`.
+     * @param array<string, mixed>             $options       `timeoutMs`.
+     * @return array{resultados: array<int, array<string, mixed>>, confirmadas: int, fallidas: int, solicitudes: int}
+     * @throws FactaError `capability_unsupported` when the server lacks `batchReads`.
+     * @throws \InvalidArgumentException On a malformed confirmation (nothing is sent).
+     */
+    public function confirmDocumentsStorage(array $confirmations, array $options = []): array
+    {
+        $options = $this->options($options, []);
+        $items = [];
+        foreach (array_values($confirmations) as $position => $confirmation) {
+            $code = isset($confirmation['codigoGeneracion']) ? $confirmation['codigoGeneracion'] : null;
+            if (!is_string($code) || preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $code) !== 1) {
+                throw new \InvalidArgumentException('Confirmation ' . ($position + 1) . ' needs a codigoGeneracion (UUID).');
+            }
+            unset($confirmation['codigoGeneracion']);
+            $items[] = ['codigoGeneracion' => $code] + StorageConfirmation::body($confirmation);
+        }
+        $result = ['resultados' => [], 'confirmadas' => 0, 'fallidas' => 0, 'solicitudes' => 0];
+        if ($items === []) {
+            return $result;
+        }
+        $this->requireCapability('batchReads');
+        foreach (array_chunk($items, 100) as $chunk) {
+            $answer = $this->callArray('POST', '/v1/dte/storage-confirmations', ['confirmaciones' => $chunk], $options);
+            $result['solicitudes']++;
+            foreach (isset($answer['resultados']) && is_array($answer['resultados']) ? $answer['resultados'] : [] as $row) {
+                $result['resultados'][] = $row;
+            }
+            $result['confirmadas'] += isset($answer['confirmadas']) && is_int($answer['confirmadas']) ? $answer['confirmadas'] : 0;
+            $result['fallidas'] += isset($answer['fallidas']) && is_int($answer['fallidas']) ? $answer['fallidas'] : 0;
+        }
+        return $result;
+    }
+
+    /**
+     * One page of the billing event log (`GET /v1/eventos`): ids and states only, kept 30 days. Use it to catch up
+     * after downtime, or instead of a webhook on a host that cannot receive one ({@see Facta::pollEvents()}).
+     *
+     * @param string|null          $since   The `getNext()` of the previous page. Null starts at the log's head
+     *                                      (an empty page: begin from now); "0" starts at the oldest retained event.
+     * @param array<string, mixed> $filters `eventos` (names), `tiposDte` ("01"...), `origenes` (api, app, operator,
+     *        unknown), `incluirBorradores` (bool; draft events also need that key scope).
+     * @param int                  $limit   1 to 200.
+     * @param array<string, mixed> $options `timeoutMs`.
+     * @throws EventCursorExpiredError `event_cursor_expired` (410): read your documents again and continue from `getHead()`.
+     * @throws FactaError              `capability_unsupported` when the server lacks `billingEvents`; `forbidden_scope`; `rate_limited`
+     *                                 (wait {@see FactaError::getRetryAfterMs()}).
+     */
+    public function listEvents(?string $since = null, array $filters = [], int $limit = 100, array $options = []): EventPage
+    {
+        $options = $this->options($options, []);
+        if ($since !== null && preg_match('/^[0-9]{1,18}$/', $since) !== 1) {
+            throw new \InvalidArgumentException('since is the cursor Facta returned: digits only.');
+        }
+        if ($limit < 1 || $limit > 200) {
+            throw new \InvalidArgumentException('limit must be between 1 and 200.');
+        }
+        $query = [];
+        foreach ($filters as $name => $value) {
+            if ($name === 'incluirBorradores') {
+                if (!is_bool($value)) {
+                    throw new \InvalidArgumentException('incluirBorradores must be true or false.');
+                }
+                $query['incluirBorradores'] = $value ? 'true' : 'false';
+            } elseif (in_array($name, ['eventos', 'tiposDte', 'origenes'], true)) {
+                $query[(string) $name] = self::filterList((string) $name, $value);
+            } else {
+                throw new \InvalidArgumentException('Unknown listEvents filter: ' . (string) $name . '.');
+            }
+        }
+        $this->requireCapability('billingEvents');
+        $query = ($since !== null ? ['since' => $since] : []) + ['limit' => (string) $limit] + $query;
+        try {
+            $page = $this->callArray('GET', '/v1/eventos' . self::queryString($query), null, $options);
+        } catch (FactaError $error) {
+            if ($error->getErrorCode() === FactaError::EVENT_CURSOR_EXPIRED) {
+                throw EventCursorExpiredError::from($error);
+            }
+            throw $error;
+        }
+        if (!isset($page['eventos']) || !is_array($page['eventos']) || !isset($page['siguiente']) || !is_string($page['siguiente'])) {
+            throw new FactaError(FactaError::INTERNAL_ERROR, 'The events answer is malformed.', 502);
+        }
+        $events = [];
+        foreach ($page['eventos'] as $envelope) {
+            try {
+                $events[] = BillingEvent::fromArray(is_array($envelope) ? $envelope : []);
+            } catch (\InvalidArgumentException $e) {
+                throw new FactaError(FactaError::INTERNAL_ERROR, 'The events answer carries a malformed event.', 502);
+            }
+        }
+        return new EventPage(
+            $events,
+            $page['siguiente'],
+            isset($page['head']) && is_string($page['head']) ? $page['head'] : $page['siguiente'],
+            ($page['hasMore'] ?? false) === true,
+            isset($page['retentionFloor']) && is_string($page['retentionFloor']) ? $page['retentionFloor'] : null
+        );
+    }
+
+    /**
+     * @param mixed $value
+     */
+    private static function filterList(string $name, $value): string
+    {
+        if (!is_array($value) || $value === []) {
+            throw new \InvalidArgumentException($name . ' must be a non-empty list.');
+        }
+        $valid = [
+            'eventos' => EventNames::billing(),
+            'origenes' => ['api', 'app', 'operator', 'unknown'],
+        ];
+        foreach ($value as $item) {
+            $ok = is_string($item) && (isset($valid[$name]) ? in_array($item, $valid[$name], true) : preg_match('/^[0-9]{2}$/', $item) === 1);
+            if (!$ok) {
+                throw new \InvalidArgumentException('Unknown value in ' . $name . '.');
+            }
+        }
+        return implode(',', array_values(array_unique($value)));
+    }
+
+    /**
+     * Polls the event log for a program that cannot hold a socket or receive a webhook (a cron job on shared
+     * hosting). Reads at most `maxPages` pages from the cursor in `$store`, enriches them in batches
+     * ({@see Facta::enrichEvents()}), calls `$handler(EventOutcome)` for each event in order, and commits the
+     * cursor ONLY after the handler returned. A handler that throws stops the run after committing the events it
+     * already handled; the exception is rethrown, and the next run starts at the failed event again
+     * (at-least-once: deduplicate on `getEventId()`).
+     *
+     * The first run (no cursor yet) starts from now: it stores the log's head and handles nothing, unless
+     * `from => 'start'` (the oldest retained event, 30 days at most).
+     *
+     * @param callable(EventOutcome): void $handler
+     * @param array<string, mixed>         $options `filters` (as {@see Facta::listEvents()}), `limit` (1-200, default 100),
+     *        `maxPages` (default 10), `enrich` (default true; false makes no read besides the event pages),
+     *        `include` (bool, also the Archivo DTE), `from` ('head'|'start'), `cursorKey` (to keep several
+     *        pollers apart; default derives from your key and filters, without storing the key), `timeoutMs`.
+     * @return array{handled: int, pages: int, cursor: string|null, hasMore: bool}
+     * @throws EventCursorExpiredError When the stored cursor is older than 30 days: read your documents again,
+     *         then `$store->set($cursorKey, $e->getHead())`.
+     */
+    public function pollEvents(callable $handler, EventCursorStore $store, array $options = []): array
+    {
+        $options = $this->options($options, ['filters', 'limit', 'maxPages', 'enrich', 'include', 'from', 'cursorKey']);
+        $filters = isset($options['filters']) && is_array($options['filters']) ? $options['filters'] : [];
+        $limit = isset($options['limit']) && is_int($options['limit']) ? $options['limit'] : 100;
+        $maxPages = isset($options['maxPages']) && is_int($options['maxPages']) && $options['maxPages'] > 0 ? $options['maxPages'] : 10;
+        $enrich = !array_key_exists('enrich', $options) || $options['enrich'] !== false;
+        $from = $options['from'] ?? 'head';
+        if (!in_array($from, ['head', 'start'], true)) {
+            throw new \InvalidArgumentException('from is "head" or "start".');
+        }
+        $key = isset($options['cursorKey']) && is_string($options['cursorKey']) && $options['cursorKey'] !== ''
+            ? $options['cursorKey']
+            : 'facta-events:' . substr(hash('sha256', $this->apiKey . '|' . json_encode($filters)), 0, 32);
+        $call = $this->callOptions($options);
+
+        $cursor = $store->get($key);
+        if ($cursor === null) {
+            if ($from === 'head') {
+                $head = $this->listEvents(null, $filters, 1, $call)->getNext();
+                $store->set($key, $head);
+                return ['handled' => 0, 'pages' => 1, 'cursor' => $head, 'hasMore' => false];
+            }
+            $cursor = '0';
+        }
+
+        $handled = 0;
+        $pages = 0;
+        $hasMore = false;
+        for ($pages = 0; $pages < $maxPages;) {
+            $page = $this->listEvents($cursor, $filters, $limit, $call);
+            $pages++;
+            $events = $page->getEvents();
+            $outcomes = $enrich
+                ? $this->enrichEvents($events, ['include' => ($options['include'] ?? false) === true] + $call)
+                : array_map(static function (BillingEvent $event): EventOutcome {
+                    return new EventOutcome($event, EventOutcome::DISABLED);
+                }, $events);
+            $last = null;
+            foreach ($outcomes as $outcome) {
+                try {
+                    call_user_func($handler, $outcome);
+                } catch (\Throwable $failure) {
+                    if ($last !== null) {
+                        $store->set($key, $last);
+                    }
+                    throw $failure;
+                }
+                $handled++;
+                $last = $outcome->getEvent() instanceof BillingEvent ? $outcome->getEvent()->getCursor() : $last;
+            }
+            // The whole page was handled: move over it, including the events a filter hid.
+            if ($page->getNext() !== $cursor) {
+                $store->set($key, $page->getNext());
+            }
+            $cursor = $page->getNext();
+            $hasMore = $page->hasMore();
+            if (!$hasMore) {
+                break;
+            }
+        }
+        return ['handled' => $handled, 'pages' => $pages, 'cursor' => $cursor, 'hasMore' => $hasMore];
+    }
+
+    /**
+     * Reads what this key may know about events, in batches: one `GET /v1/dte?codigos=` per at most 100 distinct
+     * documents (25 with `include`) and one drafts delta read per group of draft events: never one call per event.
+     * Each outcome says `ok`, `unavailable` or `retryable`; a failure never hides the event, and after a 429 no
+     * further request is made (`getRetryAfterMs()`). Data is the latest snapshot, not the state at the event's time.
+     * Catalogue hints are returned `disabled` (read the record with `getCustomer()` / `getProduct()`).
+     *
+     * @param array<int, BillingEvent|CatalogEvent> $events
+     * @param array<string, mixed>                  $options `include` (bool, also the Archivo DTE; needs `download`; 25 per read),
+     *        `maxDraftPages` (default 3), `timeoutMs`.
+     * @return EventOutcome[] In the order of `$events`.
+     */
+    public function enrichEvents(array $events, array $options = []): array
+    {
+        $options = $this->options($options, ['include', 'maxDraftPages']);
+        return EventEnricher::run($this, $events, $options);
+    }
+
+    /**
+     * Receives a webhook delivery: verifies it FIRST (the raw body, byte for byte), then hands `$handler` an
+     * {@see EventOutcome}. A billing event is enriched by default with one batched read (one call for the delivery;
+     * to enrich a burst with one call per 100, queue the events and call {@see Facta::enrichEvents()}). With
+     * `'enrich' => false` no request is made at all.
+     *
+     * Para ahorrar solicitudes configure `enrich => false`: el evento ya trae el estado, y la consulta adicional es
+     * lo que se gasta de su techo de solicitudes. The data read is the current state, not necessarily the state at
+     * the moment of the event.
+     *
+     * Answer 2xx only after this returned. A handler that throws leaves the delivery unremembered, so Facta's retry
+     * is not mistaken for a replay. A `replayed` delivery throws {@see WebhookVerificationError} (answer 2xx to it).
+     *
+     * @param string               $rawBody         `file_get_contents('php://input')`, never a re-encoded copy.
+     * @param string|null          $signatureHeader The `Facta-Signature` header.
+     * @param string               $secret          The `secreto` of createWebhook().
+     * @param callable(EventOutcome): void $handler
+     * @param array<string, mixed> $options         `enrich` (default true), `include` (bool), `store` ({@see WebhookReplayStore}),
+     *                                              `nowSeconds`, `toleranceSeconds`.
+     * @throws WebhookVerificationError Carrying the reason (`malformed_header`, `stale_timestamp`, `bad_signature`, `malformed_body`, `replayed`).
+     */
+    public function handleWebhook(string $rawBody, ?string $signatureHeader, string $secret, callable $handler, array $options = ['enrich' => true]): EventOutcome
+    {
+        foreach (array_keys($options) as $name) {
+            if (!in_array($name, ['enrich', 'include', 'store', 'nowSeconds', 'toleranceSeconds'], true)) {
+                throw new \InvalidArgumentException('Unknown handleWebhook option: ' . (string) $name . '.');
+            }
+        }
+        $store = $options['store'] ?? null;
+        if ($store !== null && !($store instanceof WebhookReplayStore)) {
+            throw new \InvalidArgumentException('store must implement Facta\Api\WebhookReplayStore.');
+        }
+        $verify = array_intersect_key($options, ['nowSeconds' => true, 'toleranceSeconds' => true]);
+        $payload = Webhook::constructEvent($secret, $signatureHeader, $rawBody, $verify);
+        $deliveryId = (string) $payload['deliveryId'];
+        if ($store !== null && $store->has($deliveryId)) {
+            throw new WebhookVerificationError('replayed');
+        }
+        try {
+            $event = isset($payload['eventId']) ? BillingEvent::fromArray($payload) : CatalogEvent::fromArray($payload);
+        } catch (\InvalidArgumentException $e) {
+            throw new WebhookVerificationError('malformed_body');
+        }
+        if (!array_key_exists('enrich', $options) || $options['enrich'] !== false) {
+            $outcome = $this->enrichEvents([$event], ['include' => ($options['include'] ?? false) === true])[0];
+        } else {
+            $outcome = new EventOutcome($event, EventOutcome::DISABLED);
+        }
+        call_user_func($handler, $outcome);
+        if ($store !== null) {
+            $store->add($deliveryId, isset($options['nowSeconds']) && is_int($options['nowSeconds']) ? $options['nowSeconds'] : time());
+        }
+        return $outcome;
+    }
+
     // --- Drafts (scope `draft`; issuing also needs `issue` and the signing key) ----------------------
     //
     // A draft is an invoice your program leaves for a person of the company to review and issue in the
@@ -1618,20 +2076,26 @@ final class Facta
     }
 
     /**
-     * The drafts this key left. Follow `siguiente` (pass it back as `cursor`) for more.
+     * The drafts this key left. Follow `siguiente` (pass it back as `cursor`) for more. To follow many drafts over
+     * time use {@see Facta::syncDrafts()} (`changedSince`) instead of reading each one with {@see Facta::getDraft()}.
      *
      * @param array<string, mixed> $options `state` (pendiente, en_revision, emitiendo, emitido, descartado,
      *        cancelado, vencido, aplicado, aplicado_parcial, rechazado), `reference` (your own), `limit`,
      *        `cursor`, `include` ("contenido" adds each draft's resolved request when this key may open the
-     *        company data key, max 50 per page; "envelope" the legacy envelope).
-     * @return array<string, mixed> `borradores` (list), `siguiente` (string|null).
+     *        company data key, max 50 per page; "envelope" the legacy envelope; "dte" adds each issued draft's Archivo DTE,
+     *        needs `download`, max 25 per page; a list such as `['contenido', 'dte']` is accepted), `changedSince`
+     *        (an ISO 8601 instant or a previous `cambiadosHasta`: only drafts that changed, oldest first; not with `cursor`).
+     * @return array<string, mixed> `borradores` (list), `siguiente` (string|null), and `cambiadosHasta` (the checkpoint) with `changedSince`.
      * @throws FactaError
      */
     public function listDrafts(array $options = []): array
     {
-        $options = $this->options($options, ['state', 'reference', 'limit', 'cursor', 'include']);
+        $options = $this->options($options, ['state', 'reference', 'limit', 'cursor', 'include', 'changedSince']);
+        if (isset($options['include']) && is_array($options['include'])) {
+            $options['include'] = implode(',', $options['include']);
+        }
         $query = [];
-        foreach (['state' => 'estado', 'reference' => 'referencia', 'cursor' => 'cursor', 'include' => 'include'] as $name => $wire) {
+        foreach (['state' => 'estado', 'reference' => 'referencia', 'cursor' => 'cursor', 'include' => 'include', 'changedSince' => 'cambiadosDesde'] as $name => $wire) {
             if (isset($options[$name])) {
                 if (!is_string($options[$name]) || $options[$name] === '') {
                     throw new \InvalidArgumentException($name . ' must be a non-empty string.');
@@ -1645,12 +2109,16 @@ final class Facta
             }
             $query['limite'] = (string) $options['limit'];
         }
-        unset($options['state'], $options['reference'], $options['limit'], $options['cursor'], $options['include']);
+        unset($options['state'], $options['reference'], $options['limit'], $options['cursor'], $options['include'], $options['changedSince']);
         $page = $this->callArray('GET', '/v1/drafts' . self::queryString($query), null, $options);
-        return [
+        $answer = [
             'borradores' => isset($page['borradores']) && is_array($page['borradores']) ? array_values($page['borradores']) : [],
             'siguiente' => isset($page['siguiente']) && is_string($page['siguiente']) ? $page['siguiente'] : null,
         ];
+        if (isset($page['cambiadosHasta']) && is_string($page['cambiadosHasta'])) {
+            $answer['cambiadosHasta'] = $page['cambiadosHasta'];
+        }
+        return $answer;
     }
 
     /**
@@ -1804,7 +2272,38 @@ final class Facta
             }
             $body['eventos'] = array_values($body['eventos']);
         }
+        foreach (['ambientes', 'tiposDte', 'origenes'] as $filter) {
+            if (isset($body[$filter])) {
+                if (!is_array($body[$filter])) {
+                    throw new \InvalidArgumentException($filter . ' must be a list of strings.');
+                }
+                $body[$filter] = array_values($body[$filter]);
+            }
+        }
+        if (isset($body['incluirBorradores']) && !is_bool($body['incluirBorradores'])) {
+            throw new \InvalidArgumentException('incluirBorradores must be true or false.');
+        }
         return $body;
+    }
+
+    /**
+     * A webhook that names a billing event or a billing filter needs a server that has the event log: say so before
+     * the request instead of letting an older server answer a bare 400. Reads `/v1/status` once per client.
+     *
+     * @param array<string, mixed> $body
+     * @throws FactaError `capability_unsupported`.
+     */
+    private function requireBillingEventsForWebhook(array $body): void
+    {
+        $billing = array_intersect_key($body, ['ambientes' => true, 'tiposDte' => true, 'origenes' => true, 'incluirBorradores' => true]) !== [];
+        foreach (isset($body['eventos']) && is_array($body['eventos']) ? $body['eventos'] : [] as $name) {
+            if (is_string($name) && EventNames::isBilling($name)) {
+                $billing = true;
+            }
+        }
+        if ($billing) {
+            $this->requireCapability('billingEvents');
+        }
     }
 
     /**

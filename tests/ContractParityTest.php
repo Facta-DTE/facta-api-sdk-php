@@ -16,7 +16,7 @@ use PHPUnit\Framework\TestCase;
 final class ContractParityTest extends TestCase
 {
     /** Codes the SDK raises itself; the server never sends them. */
-    private const LOCAL_ONLY = ['archive_integrity_error', 'network_error', 'operation_outcome_unknown', 'storage_contract_invalid'];
+    private const LOCAL_ONLY = ['archive_integrity_error', 'capability_unsupported', 'network_error', 'operation_outcome_unknown', 'storage_contract_invalid'];
 
     /** The TypeScript SDK's RETRYABLE set (`src/client.ts`). */
     private const RETRYABLE = [
@@ -32,6 +32,8 @@ final class ContractParityTest extends TestCase
         'POST /v1/storage/copies/{codigoGeneracion}/repair' => 'retryDocumentStorage',
         'GET /v1/storage/unconfirmed' => 'listUnconfirmedDocuments',
         'POST /v1/dte/{codigoGeneracion}/storage-confirmation' => 'confirmDocumentStorage',
+        'POST /v1/dte/storage-confirmations' => 'confirmDocumentsStorage',
+        'GET /v1/eventos' => 'listEvents',
         'POST /v1/dte' => 'issue',
         'GET /v1/dte' => 'listDocuments',
         'POST /v1/dte/prepare' => 'prepare',
