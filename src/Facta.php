@@ -422,7 +422,7 @@ final class Facta
      * instead of signed.
      *
      * @param array<string, mixed> $prepared The array returned by prepare(). An optional `items` list
-     *                                       (per-line `nota`, `codigo`) is sent beside the document.
+     *                                       (one `{nota}` per line, in order) is sent beside the document.
      * @param array<string, mixed> $options  `idempotencyKey`, `timeoutMs`, `headers`.
      * @return array<string, mixed> Same shape as {@see Facta::issue()}.
      * @throws FactaError
