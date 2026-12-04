@@ -4,7 +4,7 @@ PHP client for the [Facta DTE](https://factadte.com) API, El Salvador's electron
 invoicing service. It talks to the API over HTTPS; **it never signs a document and never
 computes tax**. Signing, totals, IVA, correlatives and validation happen on the server.
 
-> **Events rollout:** production ships with the server's WebSocket stream off at first. Webhooks (`handleWebhook()`), `listEvents()` and `pollEvents()` work now; this SDK has no WebSocket client and does not need the stream.
+> **Events:** webhooks (`handleWebhook()`), `listEvents()` and `pollEvents()` work without the server's WebSocket stream (announced as `capabilities.billingEventStream`); this SDK has no WebSocket client.
 
 > **Status: tier 1 (stable release 0.4.0).** Install with
 > `composer require facta-dte/api:^0.4`. Everything that needs only
