@@ -1853,7 +1853,7 @@ final class Facta
     }
 
     /**
-     * One page of the billing event log (`GET /v1/eventos`): ids and states only, kept 30 days. Use it to catch up
+     * One page of the billing event log (`GET /v1/events`): ids and states only, kept 30 days. Use it to catch up
      * after downtime, or instead of a webhook on a host that cannot receive one ({@see Facta::pollEvents()}).
      *
      * @param string|null          $since   The `getNext()` of the previous page. Null starts at the log's head
@@ -1891,7 +1891,7 @@ final class Facta
         $this->requireCapability('billingEvents');
         $query = ($since !== null ? ['since' => $since] : []) + ['limit' => (string) $limit] + $query;
         try {
-            $page = $this->callArray('GET', '/v1/eventos' . self::queryString($query), null, $options);
+            $page = $this->callArray('GET', '/v1/events' . self::queryString($query), null, $options);
         } catch (FactaError $error) {
             if ($error->getErrorCode() === FactaError::EVENT_CURSOR_EXPIRED) {
                 throw EventCursorExpiredError::from($error);

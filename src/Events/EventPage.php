@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Facta\Api\Events;
 
-/** One page of `GET /v1/eventos`. An empty page may still say {@see EventPage::hasMore()}: keep following `siguiente`. */
+/** One page of `GET /v1/events`. An empty page may still say {@see EventPage::hasMore()}: keep following `siguiente`. */
 final class EventPage
 {
     /** @var BillingEvent[] */

@@ -33,7 +33,7 @@ final class ContractParityTest extends TestCase
         'GET /v1/storage/unconfirmed' => 'listUnconfirmedDocuments',
         'POST /v1/dte/{codigoGeneracion}/storage-confirmation' => 'confirmDocumentStorage',
         'POST /v1/dte/storage-confirmations' => 'confirmDocumentsStorage',
-        'GET /v1/eventos' => 'listEvents',
+        'GET /v1/events' => 'listEvents',
         'POST /v1/dte' => 'issue',
         'GET /v1/dte' => 'listDocuments',
         'POST /v1/dte/prepare' => 'prepare',
@@ -86,6 +86,7 @@ final class ContractParityTest extends TestCase
         'GET /v1/catalog/changes/{id}',
         'DELETE /v1/catalog/changes/{id}',
         'GET /v1/catalog/changes/by-key/{key}',
+        'GET /v1/eventos', // legacy Spanish alias of GET /v1/events; the SDK calls the English route
     ];
 
     private static function contract(): string

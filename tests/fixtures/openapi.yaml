@@ -2440,12 +2440,63 @@ paths:
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "429": { $ref: "#/components/responses/Techo" }
         "503": { $ref: "#/components/responses/NoDisponible" }
+  /v1/events:
+    get:
+      tags: [Cambios y webhooks]
+      operationId: listEvents
+      summary: Eventos de facturación desde un cursor
+      description: |
+        **Ruta recomendada.** `GET /v1/eventos` sigue disponible como ruta de
+        compatibilidad y contesta exactamente lo mismo.
+
+        **Alcance: `query` (o `dte:read`) para documentos; `draft` (o
+        `drafts:read`) para borradores.** El registro durable de los eventos de
+        facturación (los mismos que un webhook entrega), para quien estuvo caído
+        o no registró un webhook. Cada evento trae **solo ids y estados**
+        (etiqueta «Cambios y webhooks»); los datos del documento se leen aparte.
+
+        Sin `since`, la página es vacía y `siguiente` es la cabeza actual:
+        empiece desde ahora. Con `since=0`, desde el evento más antiguo que se
+        conserva (30 días). Mande siempre el `siguiente` de la respuesta
+        anterior; `hasMore: true` quiere decir que hay otra página. La
+        empresa, el ambiente y las llaves salen de su llave, no de la consulta.
+        Un `since` anterior a lo que se conserva contesta `410
+        event_cursor_expired` con `retentionFloor` y `head`: liste de nuevo sus
+        documentos y siga desde `head`. Un `since` posterior al último evento es
+        `400`.
+
+        Los eventos de borrador piden `incluirBorradores=true`. Una página puede
+        venir vacía y con `hasMore: true` si los eventos que revisó no coinciden
+        con sus filtros: siga con `siguiente`. Cuenta contra el techo de la
+        llave como cualquier otra petición.
+      parameters:
+        - { name: since, in: query, required: false, schema: { type: string, pattern: "^[0-9]{1,18}$" }, description: El `siguiente` de la página anterior. }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+        - { name: eventos, in: query, required: false, schema: { type: string }, description: Nombres separados por comas. Sin él, todos los de documentos. }
+        - { name: tiposDte, in: query, required: false, schema: { type: string }, description: "Tipos separados por comas (`01,03`). Un evento sin tipo (contingencia, retorno) no coincide con este filtro." }
+        - { name: origenes, in: query, required: false, schema: { type: string }, description: "`api`, `app`, `operator`, `unknown`, separados por comas." }
+        - { name: incluirBorradores, in: query, required: false, schema: { type: boolean, default: false } }
+      responses:
+        "200":
+          description: La página.
+          content: { application/json: { schema: { $ref: "#/components/schemas/EventosPagina" } } }
+        "400": { $ref: "#/components/responses/CatalogoPeticionInvalida" }
+        "401": { $ref: "#/components/responses/NoAutorizado" }
+        "403": { $ref: "#/components/responses/Prohibido" }
+        "410":
+          description: "`event_cursor_expired`: ese cursor es anterior a lo que Facta conserva. `details.retentionFloor` y `details.head`."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "429": { $ref: "#/components/responses/Techo" }
+        "503": { $ref: "#/components/responses/NoDisponible" }
   /v1/eventos:
     get:
       tags: [Cambios y webhooks]
       operationId: listarEventos
       summary: Eventos de facturación desde un cursor
       description: |
+        **Ruta de compatibilidad.** Use `GET /v1/events`; contesta exactamente
+        lo mismo.
+
         **Alcance: `query` (o `dte:read`) para documentos; `draft` (o
         `drafts:read`) para borradores.** El registro durable de los eventos de
         facturación (los mismos que un webhook entrega), para quien estuvo caído

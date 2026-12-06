@@ -84,7 +84,9 @@ final class BillingEventsTest extends ClientCase
         $page = $this->client($fake)->listEvents('4', ['eventos' => ['dte.sealed', 'dte.rejected'], 'tiposDte' => ['01'], 'incluirBorradores' => false], 50);
 
         $url = $fake->requests[1]['url'];
-        $this->assertStringContainsString('/v1/eventos?since=4&limit=50', $url);
+        $this->assertStringContainsString('/v1/events?since=4&limit=50', $url);
+        $this->assertStringNotContainsString('/v1/eventos', $url); // the Spanish alias is not called
+        // The wire properties stay Spanish: `eventos` (filter, and the list in the answer), `siguiente`, `tiposDte`.
         $this->assertStringContainsString('eventos=dte.sealed%2Cdte.rejected', $url);
         $this->assertStringContainsString('incluirBorradores=false', $url);
         $this->assertTrue($page->hasMore());
