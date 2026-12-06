@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Facta\Api\Events;
 
 /**
- * The event catalogue, one list per family. The billing names are the ones of `GET /v1/eventos` and of
+ * The event catalogue, one list per family. The billing names are the ones of `GET /v1/events` and of
  * webhooks registered with `eventos: [...]`; the catalogue names are the older customer and product hints.
  */
 final class EventNames

@@ -6,7 +6,7 @@ namespace Facta\Api\Events;
 
 /**
  * One billing event: ids and states, never a document. The same envelope travels in a webhook (plus
- * `deliveryId`) and in `GET /v1/eventos`. Nothing here is the document itself: read it with
+ * `deliveryId`) and in `GET /v1/events`. Nothing here is the document itself: read it with
  * {@see \Facta\Api\Facta::getDocuments()} or let {@see \Facta\Api\Facta::handleWebhook()} enrich it.
  *
  * Deduplicate on {@see BillingEvent::getEventId()}: a delivery is at-least-once.
@@ -48,7 +48,7 @@ final class BillingEvent
         return (string) $this->data['eventId'];
     }
 
-    /** Position in `GET /v1/eventos`, a decimal STRING (never an int: it can exceed what a float holds exactly). */
+    /** Position in `GET /v1/events`, a decimal STRING (never an int: it can exceed what a float holds exactly). */
     public function getCursor(): string
     {
         return (string) $this->data['cursor'];
