@@ -6,6 +6,10 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+### Documentation
+
+- README examples for `observaciones` and `apendice` on a remission note (04) and for the sheet-only `representacion['observaciones']`. No code change: requests are plain arrays and the server validates these fields. Needs the Facta server change for observations on every type; do not release before it reaches production.
+
 ## [0.4.0] - 2026-12-04
 
 ### Added
