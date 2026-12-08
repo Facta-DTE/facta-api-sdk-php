@@ -116,6 +116,31 @@ foreach ($result['unknownFields'] ?? [] as $warning) {
   the field is not empty. With `productId`, the catalogue product's code is used. A document with no code and no
   observations prints as before; the donation (15), retention (07) and return-event sheets do not print the code.
   Nothing changes in the request.
+* **Observations on every type** (needs the Facta server version that ships them; a 05/06 keeps its reason as the
+  observation). `observaciones` (up to 3000 characters) is signed and sent to Hacienda on 01, 03, 04, 07, 11 and 14;
+  `apendice` takes up to 10 rows `['campo' => ..., 'etiqueta' => ..., 'valor' => ...]` (`campo` up to 25 characters,
+  `etiqueta` 50, `valor` 150) on every type, 04 and 07 included. `representacion['observaciones']` is a **sheet-only**
+  observation: it prints in the PDF's «Observaciones» box and never enters the signed document. It is allowed on 01,
+  03, 04, 07, 11 and 14, refused on 05/06, and sending it together with `observaciones` is `400 validation_failed`
+  (the server decides; the PHP SDK does not validate it locally).
+
+  ```php
+  // A remission note (04): a signed observation and an appendix row.
+  $facta->issue([
+      'tipoDte' => '04',
+      'receptor' => ['nombre' => 'Comercial Ejemplo', 'tipoDocumento' => '36', 'numDocumento' => '05110606161016', 'bienTitulo' => '04'],
+      'items' => [['descripcion' => 'Caja de repuestos', 'cantidad' => 2, 'precioUni' => 25, 'tipoItem' => 1]],
+      'observaciones' => 'Prueba sintética NR · OC-0000',
+      'apendice' => [['campo' => 'OC', 'etiqueta' => 'Orden de compra', 'valor' => 'OC-0001']],
+  ]);
+
+  // A sale with a sheet-only note (printed on the PDF, absent from the JSON sent to Hacienda).
+  $facta->issue([
+      'tipoDte' => '01',
+      'items' => [['descripcion' => 'Café', 'cantidad' => 1, 'precioUni' => 2.5]],
+      'representacion' => ['observaciones' => 'Gracias por su visita'],
+  ]);
+  ```
 * `descuentoGlobal` is the discount of the **whole sale** (01, 03, 11, 14), after the line discounts:
   `DescuentoGlobal::porcentaje(10)` (10 %, also `resumen.porcentajeDescuento`) or `DescuentoGlobal::monto(12.50)`
   (dollars, in the same VAT basis as `precioUni`: VAT included on 01, net on 03 and 11), or the plain array
@@ -605,6 +630,11 @@ calcula impuestos**: eso lo hace el servidor.
   `::porcentaje()`, o el arreglo `['modo' => ..., 'valor' => ...]`) en 01, 03, 11 y 14; en 05/06 el servidor
   responde `global_discount_not_supported`. En la FSE, `incomeWithholding => ['mode' => 'per_line']` con
   `applyIncomeWithholding` en cada línea. `status()['capabilities']` dice si el servidor los admite.
+* **Observaciones en todos los tipos:** `observaciones` (hasta 3000 caracteres) viaja firmada a Hacienda en 01, 03, 04,
+  07, 11 y 14; `apendice` admite hasta 10 filas `['campo' => ..., 'etiqueta' => ..., 'valor' => ...]` en todos los
+  tipos, incluidos el 04 y el 07. `representacion['observaciones']` es una observación **solo para la hoja**: se
+  imprime en el PDF y nunca entra en el documento firmado; no se admite en 05/06 y mandarla junto con
+  `observaciones` es `400 validation_failed`. Requiere la versión del servidor de Facta que las incluye.
 * **Notas por línea (`items[].nota`):** envíelas en `issue()`
   o en un borrador. Se imprimen debajo del producto y nunca llegan a Hacienda ni al
   Archivo DTE. Hasta 300 caracteres y 3 saltos de línea; una cadena vacía elimina
